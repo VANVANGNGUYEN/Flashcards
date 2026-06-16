@@ -12,14 +12,18 @@ const allowedOrigins = [
   "http://localhost:5500",
   "http://localhost:5173",
   "http://localhost:5000",
-  "https://flashcards-d8i.pages.dev"
-];
+  "https://flashcards-d8i.pages.dev",
+  "https://flashcards.flare-1.com",
+  process.env.FRONTEND_URL
+].filter(Boolean);
 
 app.use(cors({
   origin(origin, callback) {
     if (!origin || allowedOrigins.includes(origin)) return callback(null, true);
     return callback(new Error("Origin không được CORS cho phép."));
   },
+  methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+  allowedHeaders: ["Content-Type", "Authorization"],
   credentials: true
 }));
 app.use(express.json({ limit: "10mb" }));
