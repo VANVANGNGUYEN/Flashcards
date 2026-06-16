@@ -11,7 +11,8 @@ const allowedOrigins = [
   "http://127.0.0.1:5500",
   "http://localhost:5500",
   "http://localhost:5173",
-  "http://localhost:5000"
+  "http://localhost:5000",
+  "https://flashcards-d8i.pages.dev"
 ];
 
 app.use(cors({
@@ -29,6 +30,13 @@ app.get("/", (_req, res) => {
 });
 
 app.get("/api/health", (_req, res) => {
+  res.json({
+    message: "Backend is running",
+    status: "OK"
+  });
+});
+
+app.get("/api", (_req, res) => {
   res.json({
     message: "Backend is running",
     status: "OK"
