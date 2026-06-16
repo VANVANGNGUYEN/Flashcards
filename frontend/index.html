@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="description" content="Flashcards giúp bạn tạo list từ, học, chơi game và theo dõi tiến độ.">
+  <title>Flashcards - Học từ vựng thông minh</title>
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <div id="site-header"></div>
+  <main>
+    <section class="hero">
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <span class="eyebrow">HỌC NHẸ NHÀNG, NHỚ LÂU HƠN</span>
+          <h1>Học từ vựng <span>thông minh hơn</span> mỗi ngày</h1>
+          <p>Tạo list từ, học flashcard, chơi game ghi nhớ, ôn tập từ khó và theo dõi tiến độ cá nhân trong một không gian rõ ràng.</p>
+          <div class="button-row">
+            <a class="button button-primary large" href="explore.html">Bắt đầu học</a>
+            <a class="button button-light large" href="explore.html">Khám phá list</a>
+          </div>
+          <div class="hero-trust">
+            <span>✓ Miễn phí để bắt đầu</span>
+            <span>✓ Học trên mọi thiết bị</span>
+            <span>✓ Tiến độ cá nhân hóa</span>
+          </div>
+        </div>
+        <div class="hero-visual" aria-label="Minh họa flashcard">
+          <span class="floating-chip chip-one">🔥 Duy trì streak</span>
+          <span class="floating-chip chip-two">✓ Đã nhớ 24 từ</span>
+          <article class="mockup-card">
+            <span class="mockup-label">FLASHCARD HÔM NAY</span>
+            <h2>progress</h2>
+            <p>/ˈprəʊɡres/ · noun</p>
+            <div class="mockup-meaning">
+              <strong>sự tiến bộ</strong><br>
+              <small>The results demonstrate clear progress.</small>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-soft">
+      <div class="container">
+        <div class="section-heading">
+          <div><span class="kicker">MỌI CÔNG CỤ BẠN CẦN</span><h2>Một quy trình học hoàn chỉnh</h2></div>
+        </div>
+        <div class="features-grid six">
+          <article class="feature"><span class="feature-icon">＋</span><h3>Tạo list từ</h3><p>Tự xây bộ từ theo mục tiêu và chủ đề riêng của bạn.</p></article>
+          <article class="feature"><span class="feature-icon">▣</span><h3>Học flashcard</h3><p>Lật thẻ, nghe phát âm và tự đánh giá mức độ ghi nhớ.</p></article>
+          <article class="feature"><span class="feature-icon">✓</span><h3>Quiz</h3><p>Kiểm tra nhanh kiến thức bằng câu hỏi trắc nghiệm.</p></article>
+          <article class="feature"><span class="feature-icon">◆</span><h3>Trò chơi</h3><p>Nối từ và sắp xếp câu để luyện tập tự nhiên hơn.</p></article>
+          <article class="feature"><span class="feature-icon">◎</span><h3>Ôn tập thông minh</h3><p>Ưu tiên từ khó và những thẻ sắp đến hạn cần ôn.</p></article>
+          <article class="feature"><span class="feature-icon">↗</span><h3>Theo dõi tiến độ</h3><p>Nhìn rõ streak, mục tiêu và kết quả học mỗi ngày.</p></article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section container">
+      <div class="section-heading">
+        <div><span class="kicker">ĐƯỢC HỌC NHIỀU</span><h2>List từ nổi bật</h2></div>
+        <a class="button button-light small" href="explore.html">Xem tất cả →</a>
+      </div>
+      <div id="featured-sets" class="sets-grid"></div>
+      <div id="home-message" class="message hidden"></div>
+    </section>
+    <div id="home-missions"></div>
+  </main>
+  <footer class="site-footer">Flashcards · Học một chút mỗi ngày, tiến bộ thật xa.</footer>
+  <script src="js/api.js"></script>
+  <script src="js/auth.js"></script>
+  <script src="js/main.js"></script>
+</body>
+</html>

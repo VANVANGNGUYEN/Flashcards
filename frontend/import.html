@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Import từ vựng - Flashcards</title>
+  <link rel="stylesheet" href="css/style.css">
+  <link rel="stylesheet" href="css/advanced.css">
+</head>
+<body>
+  <div id="site-header"></div>
+  <main class="page">
+    <div class="page-title">
+      <div><span class="kicker">THÊM TỪ NHANH</span><h1>Import CSV / Excel</h1><p>Đưa nhiều flashcard vào list chỉ trong một lần tải file.</p></div>
+      <a class="button button-light" href="my-sets.html">Về list của tôi</a>
+    </div>
+    <div id="import-message" class="message hidden"></div>
+    <div class="import-layout">
+      <section class="panel">
+        <form id="import-form" class="form-grid">
+          <label>Chọn list của bạn
+            <select id="import-set" required><option value="">Chọn list...</option></select>
+          </label>
+          <label>File CSV hoặc Excel
+            <input id="import-file" type="file" accept=".csv,.xlsx" required>
+          </label>
+          <button class="button button-primary" type="submit">Import flashcard</button>
+        </form>
+      </section>
+      <aside class="panel import-guide">
+        <span class="kicker">CẤU TRÚC FILE</span>
+        <h2>Các cột được hỗ trợ</h2>
+        <div class="column-list">
+          <code>Term</code><code>Definition</code><code>Example</code>
+          <code>ExampleMeaning</code><code>Pronunciation</code>
+          <code>PartOfSpeech</code><code>ImageUrl</code>
+        </div>
+        <p>Term và Definition là bắt buộc. Dòng không hợp lệ sẽ được báo rõ sau khi import.</p>
+        <button id="download-template" class="button button-light" type="button">Tải CSV mẫu</button>
+      </aside>
+    </div>
+    <section id="import-result" class="import-result"></section>
+  </main>
+  <script src="js/api.js"></script><script src="js/auth.js"></script>
+  <script src="js/main.js"></script><script src="js/import.js"></script>
+</body>
+</html>

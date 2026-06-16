@@ -1,0 +1,89 @@
+USE VocabularyFlashcardDB;
+GO
+
+IF COL_LENGTH(N'dbo.FlashcardSets', N'ApprovalStatus') IS NULL
+    ALTER TABLE dbo.FlashcardSets ADD ApprovalStatus NVARCHAR(20) NOT NULL
+      CONSTRAINT DF_FlashcardSets_ApprovalStatus DEFAULT N'Approved';
+GO
+IF COL_LENGTH(N'dbo.FlashcardSets', N'RejectionReason') IS NULL
+    ALTER TABLE dbo.FlashcardSets ADD RejectionReason NVARCHAR(500) NULL;
+GO
+IF NOT EXISTS (
+ SELECT 1 FROM sys.check_constraints
+ WHERE name=N'CK_FlashcardSets_ApprovalStatus'
+   AND parent_object_id=OBJECT_ID(N'dbo.FlashcardSets')
+)
+ ALTER TABLE dbo.FlashcardSets ADD CONSTRAINT CK_FlashcardSets_ApprovalStatus
+ CHECK(ApprovalStatus IN(N'Pending',N'Approved',N'Rejected',N'Hidden'));
+GO
+
+IF OBJECT_ID(N'dbo.SetRatings',N'U') IS NULL
+BEGIN
+ CREATE TABLE dbo.SetRatings(
+  RatingId INT IDENTITY PRIMARY KEY,UserId INT NOT NULL FOREIGN KEY REFERENCES Users(UserId),
+  SetId INT NOT NULL FOREIGN KEY REFERENCES FlashcardSets(SetId) ON DELETE CASCADE,
+  Rating INT NOT NULL CHECK(Rating BETWEEN 1 AND 5),Comment NVARCHAR(1000) NULL,
+  CreatedAt DATETIME NOT NULL DEFAULT GETDATE(),UpdatedAt DATETIME NOT NULL DEFAULT GETDATE(),
+  CONSTRAINT UQ_SetRatings_User_Set UNIQUE(UserId,SetId));
+END
+GO
+IF OBJECT_ID(N'dbo.CardReports',N'U') IS NULL
+BEGIN
+ CREATE TABLE dbo.CardReports(
+  CardReportId INT IDENTITY PRIMARY KEY,UserId INT NOT NULL FOREIGN KEY REFERENCES Users(UserId),
+  CardId INT NOT NULL FOREIGN KEY REFERENCES Flashcards(CardId) ON DELETE CASCADE,
+  SetId INT NULL FOREIGN KEY REFERENCES FlashcardSets(SetId),ReasonType NVARCHAR(50) NOT NULL,
+  Description NVARCHAR(1000) NULL,Status NVARCHAR(20) NOT NULL DEFAULT N'Pending',
+  AdminNote NVARCHAR(1000) NULL,CreatedAt DATETIME NOT NULL DEFAULT GETDATE(),
+  UpdatedAt DATETIME NOT NULL DEFAULT GETDATE());
+END
+GO
+IF OBJECT_ID(N'dbo.Notifications',N'U') IS NULL
+BEGIN
+ CREATE TABLE dbo.Notifications(
+  NotificationId INT IDENTITY PRIMARY KEY,UserId INT NOT NULL FOREIGN KEY REFERENCES Users(UserId),
+  Title NVARCHAR(200) NOT NULL,Message NVARCHAR(1000) NOT NULL,Type NVARCHAR(50) NOT NULL DEFAULT N'info',
+  IsRead BIT NOT NULL DEFAULT 0,LinkUrl NVARCHAR(500) NULL,CreatedAt DATETIME NOT NULL DEFAULT GETDATE());
+END
+GO
+IF OBJECT_ID(N'dbo.PracticeTests',N'U') IS NULL
+BEGIN
+ CREATE TABLE dbo.PracticeTests(
+  TestId INT IDENTITY PRIMARY KEY,UserId INT NOT NULL FOREIGN KEY REFERENCES Users(UserId),
+  Title NVARCHAR(200) NULL,CategoryId INT NULL FOREIGN KEY REFERENCES Categories(CategoryId),
+  TotalQuestions INT NOT NULL DEFAULT 0,TimeLimitMinutes INT NOT NULL DEFAULT 10,Score INT NOT NULL DEFAULT 0,
+  CorrectAnswers INT NOT NULL DEFAULT 0,WrongAnswers INT NOT NULL DEFAULT 0,
+  TimeSpentSeconds INT NOT NULL DEFAULT 0,CreatedAt DATETIME NOT NULL DEFAULT GETDATE(),CompletedAt DATETIME NULL);
+END
+GO
+IF OBJECT_ID(N'dbo.PracticeTestDetails',N'U') IS NULL
+BEGIN
+ CREATE TABLE dbo.PracticeTestDetails(
+  DetailId INT IDENTITY PRIMARY KEY,TestId INT NOT NULL FOREIGN KEY REFERENCES PracticeTests(TestId) ON DELETE CASCADE,
+  CardId INT NOT NULL FOREIGN KEY REFERENCES Flashcards(CardId) ON DELETE CASCADE,QuestionText NVARCHAR(1000) NULL,
+  CorrectAnswer NVARCHAR(500) NULL,UserAnswer NVARCHAR(500) NULL,IsCorrect BIT NOT NULL DEFAULT 0,
+  CreatedAt DATETIME NOT NULL DEFAULT GETDATE());
+END
+GO
+IF OBJECT_ID(N'dbo.ExportLogs',N'U') IS NULL
+BEGIN
+ CREATE TABLE dbo.ExportLogs(
+  ExportLogId INT IDENTITY PRIMARY KEY,UserId INT NOT NULL FOREIGN KEY REFERENCES Users(UserId),
+  SetId INT NOT NULL FOREIGN KEY REFERENCES FlashcardSets(SetId) ON DELETE CASCADE,ExportType NVARCHAR(20) NOT NULL,
+  CreatedAt DATETIME NOT NULL DEFAULT GETDATE());
+END
+GO
+IF OBJECT_ID(N'dbo.ActivityLogs',N'U') IS NULL
+BEGIN
+ CREATE TABLE dbo.ActivityLogs(
+  ActivityLogId INT IDENTITY PRIMARY KEY,UserId INT NULL FOREIGN KEY REFERENCES Users(UserId),
+  ActionType NVARCHAR(100) NOT NULL,EntityType NVARCHAR(100) NULL,EntityId INT NULL,
+  Description NVARCHAR(1000) NULL,CreatedAt DATETIME NOT NULL DEFAULT GETDATE());
+END
+GO
+IF NOT EXISTS(SELECT 1 FROM sys.indexes WHERE name=N'IX_Notifications_User_Read' AND object_id=OBJECT_ID(N'dbo.Notifications'))
+ CREATE INDEX IX_Notifications_User_Read ON dbo.Notifications(UserId,IsRead,CreatedAt DESC);
+GO
+IF NOT EXISTS(SELECT 1 FROM sys.indexes WHERE name=N'IX_CardReports_Status' AND object_id=OBJECT_ID(N'dbo.CardReports'))
+ CREATE INDEX IX_CardReports_Status ON dbo.CardReports(Status,CreatedAt DESC);
+GO

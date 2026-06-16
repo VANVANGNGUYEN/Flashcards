@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Bảng xếp hạng - Flashcards</title>
+  <link rel="stylesheet" href="css/style.css"><link rel="stylesheet" href="css/advanced.css">
+</head>
+<body>
+  <div id="site-header"></div>
+  <main class="page">
+    <section class="leaderboard-hero"><span class="kicker">CỘNG ĐỒNG HỌC TẬP</span><h1>Bảng xếp hạng</h1><p>Cùng duy trì thói quen học và chinh phục vị trí cao hơn mỗi ngày.</p></section>
+    <div class="leaderboard-tabs">
+      <button class="active" data-board="points">Tổng điểm</button>
+      <button data-board="streak">Streak</button>
+      <button data-board="games">Điểm game</button>
+    </div>
+    <section id="leaderboard-content"><div class="loading">Đang tải bảng xếp hạng...</div></section>
+  </main>
+  <script src="js/api.js"></script><script src="js/auth.js"></script>
+  <script src="js/main.js"></script><script src="js/leaderboard.js"></script>
+</body>
+</html>

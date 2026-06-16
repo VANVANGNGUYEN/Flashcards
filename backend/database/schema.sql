@@ -1,0 +1,138 @@
+USE master;
+GO
+
+IF DB_ID(N'VocabularyFlashcardDB') IS NULL
+BEGIN
+    CREATE DATABASE VocabularyFlashcardDB;
+END
+GO
+
+USE VocabularyFlashcardDB;
+GO
+
+DROP TABLE IF EXISTS GameResults;
+DROP TABLE IF EXISTS GroupAssignmentProgress;
+DROP TABLE IF EXISTS GroupAssignments;
+DROP TABLE IF EXISTS StudyGroupSets;
+DROP TABLE IF EXISTS StudyGroupMembers;
+DROP TABLE IF EXISTS StudyGroups;
+DROP TABLE IF EXISTS LearningReports;
+DROP TABLE IF EXISTS UserMissionProgress;
+DROP TABLE IF EXISTS DailyMissions;
+DROP TABLE IF EXISTS UserBadges;
+DROP TABLE IF EXISTS Badges;
+DROP TABLE IF EXISTS GeneratedFlashcardCandidates;
+DROP TABLE IF EXISTS GeneratedFlashcardSessions;
+DROP TABLE IF EXISTS PracticeTestDetails;
+DROP TABLE IF EXISTS PracticeTests;
+DROP TABLE IF EXISTS SetRatings;
+DROP TABLE IF EXISTS CardReports;
+DROP TABLE IF EXISTS Notifications;
+DROP TABLE IF EXISTS ExportLogs;
+DROP TABLE IF EXISTS ActivityLogs;
+DROP TABLE IF EXISTS UserCardNotes;
+DROP TABLE IF EXISTS ImportLogs;
+DROP TABLE IF EXISTS UserPoints;
+DROP TABLE IF EXISTS DailyLearningStats;
+DROP TABLE IF EXISTS LearningGoals;
+DROP TABLE IF EXISTS StudyStreaks;
+DROP TABLE IF EXISTS UserCardMemory;
+DROP TABLE IF EXISTS Reports;
+DROP TABLE IF EXISTS Favorites;
+DROP TABLE IF EXISTS QuizResults;
+DROP TABLE IF EXISTS StudyProgress;
+DROP TABLE IF EXISTS Flashcards;
+DROP TABLE IF EXISTS FlashcardSets;
+DROP TABLE IF EXISTS Categories;
+DROP TABLE IF EXISTS Users;
+GO
+
+CREATE TABLE Users (
+    UserId INT IDENTITY(1,1) PRIMARY KEY,
+    FullName NVARCHAR(100) NOT NULL,
+    Email NVARCHAR(100) NOT NULL UNIQUE,
+    PasswordHash NVARCHAR(255) NOT NULL,
+    Role NVARCHAR(20) NOT NULL DEFAULT N'User' CHECK (Role IN (N'User', N'Admin')),
+    Status NVARCHAR(20) NOT NULL DEFAULT N'Active' CHECK (Status IN (N'Active', N'Locked')),
+    AvatarUrl NVARCHAR(500) NULL,
+    CreatedAt DATETIME NOT NULL DEFAULT GETDATE()
+);
+
+CREATE TABLE Categories (
+    CategoryId INT IDENTITY(1,1) PRIMARY KEY,
+    CategoryName NVARCHAR(100) NOT NULL UNIQUE,
+    Description NVARCHAR(255) NULL
+);
+
+CREATE TABLE FlashcardSets (
+    SetId INT IDENTITY(1,1) PRIMARY KEY,
+    UserId INT NOT NULL FOREIGN KEY REFERENCES Users(UserId),
+    CategoryId INT NULL FOREIGN KEY REFERENCES Categories(CategoryId),
+    Title NVARCHAR(200) NOT NULL,
+    Description NVARCHAR(500) NULL,
+    IsPublic BIT NOT NULL DEFAULT 1,
+    IsHidden BIT NOT NULL DEFAULT 0,
+    ViewCount INT NOT NULL DEFAULT 0,
+    StudyCount INT NOT NULL DEFAULT 0,
+    CloneFromSetId INT NULL,
+    ApprovalStatus NVARCHAR(20) NOT NULL DEFAULT N'Approved'
+      CHECK(ApprovalStatus IN(N'Pending',N'Approved',N'Rejected',N'Hidden')),
+    RejectionReason NVARCHAR(500) NULL,
+    CreatedAt DATETIME NOT NULL DEFAULT GETDATE()
+);
+
+CREATE TABLE Flashcards (
+    CardId INT IDENTITY(1,1) PRIMARY KEY,
+    SetId INT NOT NULL FOREIGN KEY REFERENCES FlashcardSets(SetId) ON DELETE CASCADE,
+    Term NVARCHAR(200) NOT NULL,
+    Definition NVARCHAR(500) NOT NULL,
+    Example NVARCHAR(1000) NULL,
+    ExampleMeaning NVARCHAR(1000) NULL,
+    Pronunciation NVARCHAR(100) NULL,
+    PartOfSpeech NVARCHAR(50) NULL,
+    ImageUrl NVARCHAR(500) NULL,
+    CreatedAt DATETIME NOT NULL DEFAULT GETDATE()
+);
+
+CREATE TABLE StudyProgress (
+    ProgressId INT IDENTITY(1,1) PRIMARY KEY,
+    UserId INT NOT NULL FOREIGN KEY REFERENCES Users(UserId),
+    SetId INT NOT NULL FOREIGN KEY REFERENCES FlashcardSets(SetId) ON DELETE CASCADE,
+    TotalCards INT NOT NULL DEFAULT 0,
+    RememberedCards INT NOT NULL DEFAULT 0,
+    NotRememberedCards INT NOT NULL DEFAULT 0,
+    LastStudiedAt DATETIME NOT NULL DEFAULT GETDATE(),
+    CONSTRAINT UQ_StudyProgress_User_Set UNIQUE (UserId, SetId)
+);
+
+CREATE TABLE QuizResults (
+    ResultId INT IDENTITY(1,1) PRIMARY KEY,
+    UserId INT NOT NULL FOREIGN KEY REFERENCES Users(UserId),
+    SetId INT NOT NULL FOREIGN KEY REFERENCES FlashcardSets(SetId) ON DELETE CASCADE,
+    Score INT NOT NULL,
+    TotalQuestions INT NOT NULL,
+    CorrectAnswers INT NOT NULL,
+    WrongAnswers INT NOT NULL,
+    TakenAt DATETIME NOT NULL DEFAULT GETDATE()
+);
+
+CREATE TABLE Favorites (
+    FavoriteId INT IDENTITY(1,1) PRIMARY KEY,
+    UserId INT NOT NULL FOREIGN KEY REFERENCES Users(UserId),
+    SetId INT NOT NULL FOREIGN KEY REFERENCES FlashcardSets(SetId) ON DELETE CASCADE,
+    CreatedAt DATETIME NOT NULL DEFAULT GETDATE(),
+    CONSTRAINT UQ_Favorites_User_Set UNIQUE (UserId, SetId)
+);
+
+CREATE TABLE Reports (
+    ReportId INT IDENTITY(1,1) PRIMARY KEY,
+    UserId INT NOT NULL FOREIGN KEY REFERENCES Users(UserId),
+    SetId INT NOT NULL FOREIGN KEY REFERENCES FlashcardSets(SetId) ON DELETE CASCADE,
+    Reason NVARCHAR(500) NOT NULL,
+    Status NVARCHAR(20) NOT NULL DEFAULT N'Pending' CHECK (Status IN (N'Pending', N'Resolved')),
+    CreatedAt DATETIME NOT NULL DEFAULT GETDATE()
+);
+
+CREATE INDEX IX_FlashcardSets_Public ON FlashcardSets(IsPublic, IsHidden);
+CREATE INDEX IX_Flashcards_SetId ON Flashcards(SetId);
+GO
