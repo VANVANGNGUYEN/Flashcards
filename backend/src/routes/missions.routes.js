@@ -1,5 +1,5 @@
 const express = require("express");
-const { getPool, sql } = require("../config/db");
+const { getPool } = require("../config/db");
 const auth = require("../middleware/authMiddleware");
 const asyncHandler = require("../utils/asyncHandler");
 const { ensureTodayMissions, updateMission, checkBadges } = require("../services/learningPlatform.service");
@@ -10,13 +10,13 @@ router.use(auth);
 router.get("/today", asyncHandler(async (req, res) => {
   const pool = await getPool();
   await ensureTodayMissions(pool, req.user.id);
-  const result = await pool.request().input("UserId", sql.Int, req.user.id).query(`
-    SELECT m.MissionId,m.MissionCode,m.MissionName,m.Description,m.MissionType,m.RewardPoints,
-      p.CurrentValue,p.TargetValue,p.IsCompleted,p.CompletedAt
-    FROM UserMissionProgress p JOIN DailyMissions m ON m.MissionId=p.MissionId
-    WHERE p.UserId=@UserId AND p.MissionDate=CAST(GETDATE() AS date) AND m.IsActive=1
-    ORDER BY m.MissionId`);
-  res.json(result.recordset);
+  const result = await pool.query(`
+    SELECT m.missionid AS "MissionId",m.missioncode AS "MissionCode",m.missionname AS "MissionName",
+      m.description AS "Description",m.missiontype AS "MissionType",m.rewardpoints AS "RewardPoints",
+      p.currentvalue AS "CurrentValue",p.targetvalue AS "TargetValue",p.iscompleted AS "IsCompleted",p.completedat AS "CompletedAt"
+    FROM usermissionprogress p JOIN dailymissions m ON m.missionid=p.missionid
+    WHERE p.userid=$1 AND p.missiondate=CURRENT_DATE AND m.isactive=true ORDER BY m.missionid`, [req.user.id]);
+  res.json(result.rows);
 }));
 
 router.post("/update", asyncHandler(async (req, res) => {
@@ -28,12 +28,13 @@ router.post("/update", asyncHandler(async (req, res) => {
 
 router.get("/history", asyncHandler(async (req, res) => {
   const pool = await getPool();
-  const result = await pool.request().input("UserId", sql.Int, req.user.id).query(`
-    SELECT TOP 200 p.MissionDate,m.MissionName,m.MissionType,p.CurrentValue,p.TargetValue,p.IsCompleted,p.CompletedAt
-    FROM UserMissionProgress p JOIN DailyMissions m ON m.MissionId=p.MissionId
-    WHERE p.UserId=@UserId AND p.MissionDate>=DATEADD(DAY,-30,CAST(GETDATE() AS date))
-    ORDER BY p.MissionDate DESC,m.MissionId`);
-  res.json(result.recordset);
+  const result = await pool.query(`
+    SELECT p.missiondate AS "MissionDate",m.missionname AS "MissionName",m.missiontype AS "MissionType",
+      p.currentvalue AS "CurrentValue",p.targetvalue AS "TargetValue",p.iscompleted AS "IsCompleted",p.completedat AS "CompletedAt"
+    FROM usermissionprogress p JOIN dailymissions m ON m.missionid=p.missionid
+    WHERE p.userid=$1 AND p.missiondate>=CURRENT_DATE-INTERVAL '30 days'
+    ORDER BY p.missiondate DESC,m.missionid LIMIT 200`, [req.user.id]);
+  res.json(result.rows);
 }));
 
 module.exports = router;

@@ -1,5 +1,5 @@
 const express = require("express");
-const { getPool, sql } = require("../config/db");
+const { getPool } = require("../config/db");
 const auth = require("../middleware/authMiddleware");
 const asyncHandler = require("../utils/asyncHandler");
 const { createNotification } = require("../utils/notifications");
@@ -12,30 +12,22 @@ function groupCode() {
 }
 
 async function memberRole(pool, groupId, userId) {
-  const result = await pool.request().input("GroupId", sql.Int, groupId).input("UserId", sql.Int, userId)
-    .query("SELECT Role FROM StudyGroupMembers WHERE GroupId=@GroupId AND UserId=@UserId AND Status=N'Active'");
-  return result.recordset[0]?.Role || "";
+  const result = await pool.query("SELECT role FROM studygroupmembers WHERE groupid=$1 AND userid=$2 AND status='Active'", [groupId, userId]);
+  return result.rows[0]?.role || "";
 }
 
 async function requireMember(pool, groupId, userId) {
   const role = await memberRole(pool, groupId, userId);
-  if (!role) {
-    const pub = await pool.request().input("GroupId", sql.Int, groupId)
-      .query("SELECT GroupId FROM StudyGroups WHERE GroupId=@GroupId AND IsPublic=1");
-    if (!pub.recordset[0]) return null;
-    return "Guest";
-  }
-  return role;
+  if (role) return role;
+  const pub = await pool.query("SELECT groupid FROM studygroups WHERE groupid=$1 AND ispublic=true", [groupId]);
+  return pub.rows[0] ? "Guest" : "";
 }
 
-function canManage(role) {
-  return role === "Owner" || role === "Moderator";
-}
+const canManage = (role) => role === "Owner" || role === "Moderator";
 
 async function notifyMembers(pool, groupId, title, message, linkUrl) {
-  const members = await pool.request().input("GroupId", sql.Int, groupId)
-    .query("SELECT UserId FROM StudyGroupMembers WHERE GroupId=@GroupId AND Status=N'Active'");
-  for (const member of members.recordset) await createNotification(pool, member.UserId, title, message, "info", linkUrl);
+  const members = await pool.query("SELECT userid FROM studygroupmembers WHERE groupid=$1 AND status='Active'", [groupId]);
+  for (const member of members.rows) await createNotification(pool, member.userid, title, message, "info", linkUrl);
 }
 
 router.post("/", asyncHandler(async (req, res) => {
@@ -43,48 +35,48 @@ router.post("/", asyncHandler(async (req, res) => {
   const pool = await getPool();
   let code = groupCode();
   for (let i = 0; i < 5; i += 1) {
-    const exists = await pool.request().input("Code", sql.NVarChar(20), code).query("SELECT GroupId FROM StudyGroups WHERE GroupCode=@Code");
-    if (!exists.recordset[0]) break;
+    const exists = await pool.query("SELECT groupid FROM studygroups WHERE groupcode=$1", [code]);
+    if (!exists.rows[0]) break;
     code = groupCode();
   }
-  const result = await pool.request().input("OwnerUserId", sql.Int, req.user.id)
-    .input("GroupName", sql.NVarChar(200), req.body.groupName.trim())
-    .input("Description", sql.NVarChar(1000), req.body.description?.trim() || "")
-    .input("GroupCode", sql.NVarChar(20), code)
-    .input("IsPublic", sql.Bit, Boolean(req.body.isPublic))
-    .query(`INSERT StudyGroups(OwnerUserId,GroupName,Description,GroupCode,IsPublic)
-      OUTPUT INSERTED.* VALUES(@OwnerUserId,@GroupName,@Description,@GroupCode,@IsPublic)`);
-  const group = result.recordset[0];
-  await pool.request().input("GroupId", sql.Int, group.GroupId).input("UserId", sql.Int, req.user.id)
-    .query("INSERT StudyGroupMembers(GroupId,UserId,Role) VALUES(@GroupId,@UserId,N'Owner')");
+  const result = await pool.query(`
+    INSERT INTO studygroups(owneruserid,groupname,description,groupcode,ispublic)
+    VALUES($1,$2,$3,$4,$5)
+    RETURNING groupid AS "GroupId",owneruserid AS "OwnerUserId",groupname AS "GroupName",
+      description AS "Description",groupcode AS "GroupCode",ispublic AS "IsPublic",createdat AS "CreatedAt"`,
+    [req.user.id, req.body.groupName.trim(), req.body.description?.trim() || "", code, Boolean(req.body.isPublic)]);
+  const group = result.rows[0];
+  await pool.query("INSERT INTO studygroupmembers(groupid,userid,role) VALUES($1,$2,'Owner')", [group.GroupId, req.user.id]);
   res.status(201).json(group);
 }));
 
 router.get("/my", asyncHandler(async (req, res) => {
   const pool = await getPool();
-  const result = await pool.request().input("UserId", sql.Int, req.user.id).query(`
-    SELECT g.*,m.Role,m.Status,
-      (SELECT COUNT(*) FROM StudyGroupMembers sm WHERE sm.GroupId=g.GroupId AND sm.Status=N'Active') MemberCount
-    FROM StudyGroups g JOIN StudyGroupMembers m ON m.GroupId=g.GroupId
-    WHERE m.UserId=@UserId AND m.Status=N'Active' ORDER BY g.CreatedAt DESC`);
-  res.json(result.recordset);
+  const result = await pool.query(`
+    SELECT g.groupid AS "GroupId",g.owneruserid AS "OwnerUserId",g.groupname AS "GroupName",
+      g.description AS "Description",g.groupcode AS "GroupCode",g.ispublic AS "IsPublic",
+      g.createdat AS "CreatedAt",m.role AS "Role",m.status AS "Status",
+      (SELECT COUNT(*)::int FROM studygroupmembers sm WHERE sm.groupid=g.groupid AND sm.status='Active') AS "MemberCount"
+    FROM studygroups g JOIN studygroupmembers m ON m.groupid=g.groupid
+    WHERE m.userid=$1 AND m.status='Active' ORDER BY g.createdat DESC`, [req.user.id]);
+  res.json(result.rows);
 }));
 
 router.post("/join", asyncHandler(async (req, res) => {
   const code = String(req.body.groupCode || "").trim().toUpperCase();
   const pool = await getPool();
-  const group = await pool.request().input("Code", sql.NVarChar(20), code)
-    .query("SELECT * FROM StudyGroups WHERE GroupCode=@Code");
-  if (!group.recordset[0]) return res.status(404).json({ message: "Không tìm thấy nhóm với mã này." });
-  const item = group.recordset[0];
-  await pool.request().input("GroupId", sql.Int, item.GroupId).input("UserId", sql.Int, req.user.id).query(`
-    MERGE StudyGroupMembers t USING(SELECT @GroupId GroupId,@UserId UserId)s ON t.GroupId=s.GroupId AND t.UserId=s.UserId
-    WHEN MATCHED THEN UPDATE SET Status=N'Active',JoinedAt=GETDATE()
-    WHEN NOT MATCHED THEN INSERT(GroupId,UserId,Role,Status) VALUES(@GroupId,@UserId,N'Member',N'Active');`);
-  if (item.OwnerUserId !== req.user.id) {
-    await createNotification(pool, item.OwnerUserId, "Thành viên mới", `Có thành viên mới tham gia nhóm ${item.GroupName}.`, "info", `group-detail.html?id=${item.GroupId}`);
+  const group = await pool.query("SELECT * FROM studygroups WHERE groupcode=$1", [code]);
+  if (!group.rows[0]) return res.status(404).json({ message: "Không tìm thấy nhóm với mã này." });
+  const item = group.rows[0];
+  await pool.query(`
+    INSERT INTO studygroupmembers(groupid,userid,role,status)
+    VALUES($1,$2,'Member','Active')
+    ON CONFLICT(groupid,userid) DO UPDATE SET status='Active',joinedat=NOW()`,
+    [item.groupid, req.user.id]);
+  if (item.owneruserid !== req.user.id) {
+    await createNotification(pool, item.owneruserid, "Thành viên mới", `Có thành viên mới tham gia nhóm ${item.groupname}.`, "info", `group-detail.html?id=${item.groupid}`);
   }
-  res.json(item);
+  res.json({ GroupId: item.groupid, GroupName: item.groupname, GroupCode: item.groupcode });
 }));
 
 router.get("/:groupId", asyncHandler(async (req, res) => {
@@ -92,25 +84,29 @@ router.get("/:groupId", asyncHandler(async (req, res) => {
   const pool = await getPool();
   const role = await requireMember(pool, groupId, req.user.id);
   if (!role) return res.status(403).json({ message: "Bạn không có quyền xem nhóm này." });
-  const result = await pool.request().input("GroupId", sql.Int, groupId).query(`
-    SELECT g.*,u.FullName OwnerName FROM StudyGroups g JOIN Users u ON u.UserId=g.OwnerUserId WHERE g.GroupId=@GroupId;
-    SELECT COUNT(*) MemberCount FROM StudyGroupMembers WHERE GroupId=@GroupId AND Status=N'Active';
-    SELECT gs.*,s.Title,s.Description,s.UserId SetOwnerId,(SELECT COUNT(*) FROM Flashcards f WHERE f.SetId=s.SetId) CardCount
-    FROM StudyGroupSets gs JOIN FlashcardSets s ON s.SetId=gs.SetId WHERE gs.GroupId=@GroupId ORDER BY gs.CreatedAt DESC;
-    SELECT a.*,s.Title SetTitle,p.Status MyStatus,p.BestQuizScore,p.CardsStudied
-    FROM GroupAssignments a JOIN FlashcardSets s ON s.SetId=a.SetId
-    LEFT JOIN GroupAssignmentProgress p ON p.AssignmentId=a.AssignmentId AND p.UserId=${Number(req.user.id)}
-    WHERE a.GroupId=@GroupId ORDER BY a.CreatedAt DESC`);
-  if (!result.recordsets[0][0]) return res.status(404).json({ message: "Không tìm thấy nhóm." });
-  res.json({ ...result.recordsets[0][0], myRole: role, memberCount: result.recordsets[1][0].MemberCount, sets: result.recordsets[2], assignments: result.recordsets[3] });
+  const group = await pool.query(`SELECT g.groupid AS "GroupId",g.owneruserid AS "OwnerUserId",g.groupname AS "GroupName",
+    g.description AS "Description",g.groupcode AS "GroupCode",g.ispublic AS "IsPublic",g.createdat AS "CreatedAt",
+    u.fullname AS "OwnerName" FROM studygroups g JOIN users u ON u.userid=g.owneruserid WHERE g.groupid=$1`, [groupId]);
+  if (!group.rows[0]) return res.status(404).json({ message: "Không tìm thấy nhóm." });
+  const count = await pool.query("SELECT COUNT(*)::int AS count FROM studygroupmembers WHERE groupid=$1 AND status='Active'", [groupId]);
+  const sets = await pool.query(`SELECT gs.groupsetid AS "GroupSetId",gs.groupid AS "GroupId",gs.setid AS "SetId",
+    s.title AS "Title",s.description AS "Description",s.userid AS "SetOwnerId",
+    (SELECT COUNT(*)::int FROM flashcards f WHERE f.setid=s.setid) AS "CardCount"
+    FROM studygroupsets gs JOIN flashcardsets s ON s.setid=gs.setid WHERE gs.groupid=$1 ORDER BY gs.createdat DESC`, [groupId]);
+  const assignments = await pool.query(`SELECT a.assignmentid AS "AssignmentId",a.groupid AS "GroupId",a.setid AS "SetId",
+    a.title AS "Title",a.description AS "Description",a.duedate AS "DueDate",a.requiredquizscore AS "RequiredQuizScore",
+    s.title AS "SetTitle",p.status AS "MyStatus",p.bestquizscore AS "BestQuizScore",p.cardsstudied AS "CardsStudied"
+    FROM groupassignments a JOIN flashcardsets s ON s.setid=a.setid
+    LEFT JOIN groupassignmentprogress p ON p.assignmentid=a.assignmentid AND p.userid=$2
+    WHERE a.groupid=$1 ORDER BY a.createdat DESC`, [groupId, req.user.id]);
+  res.json({ ...group.rows[0], myRole: role, memberCount: count.rows[0].count, sets: sets.rows, assignments: assignments.rows });
 }));
 
 router.delete("/:groupId/leave", asyncHandler(async (req, res) => {
   const pool = await getPool();
   const role = await memberRole(pool, req.params.groupId, req.user.id);
-  if (role === "Owner") return res.status(400).json({ message: "Owner không thể rời nhóm. Hãy xóa nhóm hoặc chuyển quyền trước." });
-  await pool.request().input("GroupId", sql.Int, req.params.groupId).input("UserId", sql.Int, req.user.id)
-    .query("UPDATE StudyGroupMembers SET Status=N'Removed' WHERE GroupId=@GroupId AND UserId=@UserId");
+  if (role === "Owner") return res.status(400).json({ message: "Owner không thể rời nhóm." });
+  await pool.query("UPDATE studygroupmembers SET status='Removed' WHERE groupid=$1 AND userid=$2", [req.params.groupId, req.user.id]);
   res.json({ message: "Đã rời nhóm." });
 }));
 
@@ -118,19 +114,19 @@ router.post("/:groupId/sets", asyncHandler(async (req, res) => {
   const pool = await getPool();
   const role = await memberRole(pool, req.params.groupId, req.user.id);
   if (!canManage(role)) return res.status(403).json({ message: "Chỉ owner/moderator được thêm list." });
-  const result = await pool.request().input("GroupId", sql.Int, req.params.groupId).input("SetId", sql.Int, req.body.setId)
-    .input("UserId", sql.Int, req.user.id)
-    .query("INSERT StudyGroupSets(GroupId,SetId,AddedByUserId) OUTPUT INSERTED.* VALUES(@GroupId,@SetId,@UserId)");
+  const result = await pool.query(`INSERT INTO studygroupsets(groupid,setid,addedbyuserid)
+    VALUES($1,$2,$3) ON CONFLICT(groupid,setid) DO NOTHING
+    RETURNING groupsetid AS "GroupSetId",groupid AS "GroupId",setid AS "SetId"`,
+    [req.params.groupId, req.body.setId, req.user.id]);
   await notifyMembers(pool, req.params.groupId, "Nhóm có list mới", "Một list từ mới vừa được thêm vào nhóm.", `group-detail.html?id=${req.params.groupId}`);
-  res.status(201).json(result.recordset[0]);
+  res.status(201).json(result.rows[0] || { message: "List đã có trong nhóm." });
 }));
 
 router.delete("/:groupId/sets/:setId", asyncHandler(async (req, res) => {
   const pool = await getPool();
   const role = await memberRole(pool, req.params.groupId, req.user.id);
   if (!canManage(role)) return res.status(403).json({ message: "Bạn không có quyền xóa list khỏi nhóm." });
-  await pool.request().input("GroupId", sql.Int, req.params.groupId).input("SetId", sql.Int, req.params.setId)
-    .query("DELETE StudyGroupSets WHERE GroupId=@GroupId AND SetId=@SetId");
+  await pool.query("DELETE FROM studygroupsets WHERE groupid=$1 AND setid=$2", [req.params.groupId, req.params.setId]);
   res.json({ message: "Đã xóa list khỏi nhóm." });
 }));
 
@@ -138,18 +134,18 @@ router.get("/:groupId/members", asyncHandler(async (req, res) => {
   const pool = await getPool();
   const role = await requireMember(pool, req.params.groupId, req.user.id);
   if (!role) return res.status(403).json({ message: "Bạn không có quyền xem thành viên." });
-  const result = await pool.request().input("GroupId", sql.Int, req.params.groupId).query(`
-    SELECT m.*,u.FullName,u.Email FROM StudyGroupMembers m JOIN Users u ON u.UserId=m.UserId
-    WHERE m.GroupId=@GroupId AND m.Status=N'Active' ORDER BY m.Role DESC,m.JoinedAt`);
-  res.json(result.recordset);
+  const result = await pool.query(`SELECT m.memberid AS "MemberId",m.groupid AS "GroupId",m.userid AS "UserId",
+    m.role AS "Role",m.status AS "Status",m.joinedat AS "JoinedAt",u.fullname AS "FullName",u.email AS "Email"
+    FROM studygroupmembers m JOIN users u ON u.userid=m.userid
+    WHERE m.groupid=$1 AND m.status='Active' ORDER BY m.role DESC,m.joinedat`, [req.params.groupId]);
+  res.json(result.rows);
 }));
 
 router.delete("/:groupId/members/:userId", asyncHandler(async (req, res) => {
   const pool = await getPool();
   const role = await memberRole(pool, req.params.groupId, req.user.id);
   if (!canManage(role)) return res.status(403).json({ message: "Bạn không có quyền xóa thành viên." });
-  await pool.request().input("GroupId", sql.Int, req.params.groupId).input("UserId", sql.Int, req.params.userId)
-    .query("UPDATE StudyGroupMembers SET Status=N'Removed' WHERE GroupId=@GroupId AND UserId=@UserId AND Role<>N'Owner'");
+  await pool.query("UPDATE studygroupmembers SET status='Removed' WHERE groupid=$1 AND userid=$2 AND role<>'Owner'", [req.params.groupId, req.params.userId]);
   res.json({ message: "Đã xóa thành viên." });
 }));
 
@@ -157,67 +153,56 @@ router.post("/:groupId/assignments", asyncHandler(async (req, res) => {
   const pool = await getPool();
   const role = await memberRole(pool, req.params.groupId, req.user.id);
   if (!canManage(role)) return res.status(403).json({ message: "Bạn không có quyền giao bài." });
-  const result = await pool.request().input("GroupId", sql.Int, req.params.groupId).input("SetId", sql.Int, req.body.setId)
-    .input("UserId", sql.Int, req.user.id).input("Title", sql.NVarChar(200), req.body.title?.trim())
-    .input("Description", sql.NVarChar(1000), req.body.description?.trim() || "")
-    .input("DueDate", sql.DateTime, req.body.dueDate || null).input("Score", sql.Int, req.body.requiredQuizScore || 0)
-    .query(`INSERT GroupAssignments(GroupId,SetId,CreatedByUserId,Title,Description,DueDate,RequiredQuizScore)
-      OUTPUT INSERTED.* VALUES(@GroupId,@SetId,@UserId,@Title,@Description,@DueDate,@Score)`);
-  const assignment = result.recordset[0];
-  await pool.request().input("AssignmentId", sql.Int, assignment.AssignmentId).input("GroupId", sql.Int, req.params.groupId)
-    .query(`INSERT GroupAssignmentProgress(AssignmentId,UserId)
-      SELECT @AssignmentId,UserId FROM StudyGroupMembers WHERE GroupId=@GroupId AND Status=N'Active'`);
-  await notifyMembers(pool, req.params.groupId, "Bài tập nhóm mới", `Bạn có bài tập mới: ${assignment.Title}.`, `group-detail.html?id=${req.params.groupId}`);
-  res.status(201).json(assignment);
+  const assignment = await pool.query(`INSERT INTO groupassignments(groupid,setid,createdbyuserid,title,description,duedate,requiredquizscore)
+    VALUES($1,$2,$3,$4,$5,$6,$7)
+    RETURNING assignmentid AS "AssignmentId",groupid AS "GroupId",setid AS "SetId",title AS "Title"`,
+    [req.params.groupId, req.body.setId, req.user.id, req.body.title?.trim(), req.body.description?.trim() || "", req.body.dueDate || null, req.body.requiredQuizScore || 0]);
+  await pool.query(`INSERT INTO groupassignmentprogress(assignmentid,userid)
+    SELECT $1,userid FROM studygroupmembers WHERE groupid=$2 AND status='Active'
+    ON CONFLICT(assignmentid,userid) DO NOTHING`, [assignment.rows[0].AssignmentId, req.params.groupId]);
+  await notifyMembers(pool, req.params.groupId, "Bài tập nhóm mới", `Bạn có bài tập mới: ${assignment.rows[0].Title}.`, `group-detail.html?id=${req.params.groupId}`);
+  res.status(201).json(assignment.rows[0]);
 }));
 
 router.get("/:groupId/assignments", asyncHandler(async (req, res) => {
   const pool = await getPool();
   const role = await requireMember(pool, req.params.groupId, req.user.id);
   if (!role) return res.status(403).json({ message: "Bạn không có quyền xem bài tập." });
-  const result = await pool.request().input("GroupId", sql.Int, req.params.groupId).input("UserId", sql.Int, req.user.id).query(`
-    SELECT a.*,s.Title SetTitle,p.Status,p.BestQuizScore,p.CardsStudied,p.CompletedAt
-    FROM GroupAssignments a JOIN FlashcardSets s ON s.SetId=a.SetId
-    LEFT JOIN GroupAssignmentProgress p ON p.AssignmentId=a.AssignmentId AND p.UserId=@UserId
-    WHERE a.GroupId=@GroupId ORDER BY a.CreatedAt DESC`);
-  res.json(result.recordset);
+  const result = await pool.query(`SELECT a.assignmentid AS "AssignmentId",a.setid AS "SetId",a.title AS "Title",
+    a.description AS "Description",a.duedate AS "DueDate",a.requiredquizscore AS "RequiredQuizScore",
+    s.title AS "SetTitle",p.status AS "Status",p.bestquizscore AS "BestQuizScore",p.cardsstudied AS "CardsStudied",p.completedat AS "CompletedAt"
+    FROM groupassignments a JOIN flashcardsets s ON s.setid=a.setid
+    LEFT JOIN groupassignmentprogress p ON p.assignmentid=a.assignmentid AND p.userid=$2
+    WHERE a.groupid=$1 ORDER BY a.createdat DESC`, [req.params.groupId, req.user.id]);
+  res.json(result.rows);
 }));
 
 router.get("/:groupId/assignments/:assignmentId/progress", asyncHandler(async (req, res) => {
   const pool = await getPool();
   const role = await memberRole(pool, req.params.groupId, req.user.id);
   if (!canManage(role)) return res.status(403).json({ message: "Bạn không có quyền xem tiến độ." });
-  const result = await pool.request().input("AssignmentId", sql.Int, req.params.assignmentId).query(`
-    SELECT u.FullName,u.Email,p.Status,p.BestQuizScore,p.CardsStudied,p.CompletedAt,p.UpdatedAt
-    FROM GroupAssignmentProgress p JOIN Users u ON u.UserId=p.UserId
-    WHERE p.AssignmentId=@AssignmentId ORDER BY p.Status DESC,u.FullName`);
-  res.json(result.recordset);
+  const result = await pool.query(`SELECT u.fullname AS "FullName",u.email AS "Email",p.status AS "Status",
+    p.bestquizscore AS "BestQuizScore",p.cardsstudied AS "CardsStudied",p.completedat AS "CompletedAt",p.updatedat AS "UpdatedAt"
+    FROM groupassignmentprogress p JOIN users u ON u.userid=p.userid
+    WHERE p.assignmentid=$1 ORDER BY p.status DESC,u.fullname`, [req.params.assignmentId]);
+  res.json(result.rows);
 }));
 
 router.post("/assignments/:assignmentId/update-progress", asyncHandler(async (req, res) => {
   const pool = await getPool();
-  const assignment = await pool.request().input("AssignmentId", sql.Int, req.params.assignmentId)
-    .query("SELECT * FROM GroupAssignments WHERE AssignmentId=@AssignmentId");
-  if (!assignment.recordset[0]) return res.status(404).json({ message: "Không tìm thấy bài tập." });
-  const a = assignment.recordset[0];
-  const role = await memberRole(pool, a.GroupId, req.user.id);
+  const assignment = await pool.query("SELECT * FROM groupassignments WHERE assignmentid=$1", [req.params.assignmentId]);
+  if (!assignment.rows[0]) return res.status(404).json({ message: "Không tìm thấy bài tập." });
+  const a = assignment.rows[0];
+  const role = await memberRole(pool, a.groupid, req.user.id);
   if (!role) return res.status(403).json({ message: "Bạn không thuộc nhóm này." });
   const bestScore = Math.max(Number(req.body.bestQuizScore) || 0, 0);
-  const status = bestScore >= a.RequiredQuizScore || req.body.status === "Completed" ? "Completed" : (req.body.status || "InProgress");
-  const result = await pool.request().input("AssignmentId", sql.Int, a.AssignmentId).input("UserId", sql.Int, req.user.id)
-    .input("Status", sql.NVarChar(20), status).input("BestQuizScore", sql.Int, bestScore)
-    .input("CardsStudied", sql.Int, req.body.cardsStudied || 0)
-    .query(`UPDATE GroupAssignmentProgress SET Status=@Status,
-      BestQuizScore=CASE WHEN @BestQuizScore>BestQuizScore THEN @BestQuizScore ELSE BestQuizScore END,
-      CardsStudied=CASE WHEN @CardsStudied>CardsStudied THEN @CardsStudied ELSE CardsStudied END,
-      CompletedAt=CASE WHEN @Status=N'Completed' AND CompletedAt IS NULL THEN GETDATE() ELSE CompletedAt END,
-      UpdatedAt=GETDATE() OUTPUT INSERTED.* WHERE AssignmentId=@AssignmentId AND UserId=@UserId`);
-  if (status === "Completed") {
-    const managers = await pool.request().input("GroupId", sql.Int, a.GroupId)
-      .query("SELECT UserId FROM StudyGroupMembers WHERE GroupId=@GroupId AND Status=N'Active' AND Role IN(N'Owner',N'Moderator')");
-    for (const manager of managers.recordset) await createNotification(pool, manager.UserId, "Bài tập đã hoàn thành", "Một thành viên vừa hoàn thành bài tập nhóm.", "success", `group-detail.html?id=${a.GroupId}`);
-  }
-  res.json(result.recordset[0]);
+  const status = bestScore >= a.requiredquizscore || req.body.status === "Completed" ? "Completed" : (req.body.status || "InProgress");
+  const result = await pool.query(`UPDATE groupassignmentprogress SET status=$1,
+    bestquizscore=GREATEST(bestquizscore,$2),cardsstudied=GREATEST(cardsstudied,$3),
+    completedat=CASE WHEN $1='Completed' AND completedat IS NULL THEN NOW() ELSE completedat END,updatedat=NOW()
+    WHERE assignmentid=$4 AND userid=$5 RETURNING assignmentprogressid AS "AssignmentProgressId",status AS "Status"`,
+    [status, bestScore, req.body.cardsStudied || 0, a.assignmentid, req.user.id]);
+  res.json(result.rows[0]);
 }));
 
 module.exports = router;

@@ -74,7 +74,7 @@ async function start() {
 
     app.listen(port, () => {
       console.log(`Backend running at http://localhost:${port}`);
-      console.log("Connected to SQL Server Express");
+      console.log("Connected to Neon PostgreSQL");
       console.log(`Database: ${config.database}`);
     });
   } catch (error) {

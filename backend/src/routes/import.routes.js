@@ -3,7 +3,7 @@ const multer = require("multer");
 const csvParser = require("csv-parser");
 const ExcelJS = require("exceljs");
 const { Readable } = require("stream");
-const { getPool, sql } = require("../config/db");
+const { getPool } = require("../config/db");
 const auth = require("../middleware/authMiddleware");
 const asyncHandler = require("../utils/asyncHandler");
 
@@ -98,11 +98,8 @@ router.post("/cards/:setId", auth, upload.single("file"), asyncHandler(async (re
   }
 
   const pool = await getPool();
-  const ownedSet = await pool.request()
-    .input("SetId", sql.Int, setId)
-    .input("UserId", sql.Int, req.user.id)
-    .query("SELECT SetId FROM FlashcardSets WHERE SetId=@SetId AND UserId=@UserId");
-  if (!ownedSet.recordset[0]) {
+  const ownedSet = await pool.query("SELECT setid FROM flashcardsets WHERE setid=$1 AND userid=$2", [setId, req.user.id]);
+  if (!ownedSet.rows[0]) {
     return res.status(403).json({ message: "Bạn không có quyền import vào list này." });
   }
 
@@ -133,36 +130,17 @@ router.post("/cards/:setId", auth, upload.single("file"), asyncHandler(async (re
       warnings.push({ row: rowNumber, reason: "Có Example nhưng chưa có ExampleMeaning" });
     }
 
-    await pool.request()
-      .input("SetId", sql.Int, setId)
-      .input("Term", sql.NVarChar(200), card.term)
-      .input("Definition", sql.NVarChar(500), card.definition)
-      .input("Example", sql.NVarChar(1000), card.example)
-      .input("ExampleMeaning", sql.NVarChar(1000), card.exampleMeaning)
-      .input("Pronunciation", sql.NVarChar(100), card.pronunciation)
-      .input("PartOfSpeech", sql.NVarChar(50), card.partOfSpeech)
-      .input("ImageUrl", sql.NVarChar(500), card.imageUrl)
-      .query(`
-        INSERT INTO Flashcards(
-          SetId,Term,Definition,Example,ExampleMeaning,Pronunciation,PartOfSpeech,ImageUrl
-        ) VALUES(
-          @SetId,@Term,@Definition,@Example,@ExampleMeaning,@Pronunciation,@PartOfSpeech,@ImageUrl
-        )
-      `);
+    await pool.query(`
+      INSERT INTO flashcards(setid,term,definition,example,examplemeaning,pronunciation,partofspeech,imageurl)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,
+      [setId, card.term, card.definition, card.example, card.exampleMeaning, card.pronunciation, card.partOfSpeech, card.imageUrl]);
     successRows += 1;
   }
 
-  await pool.request()
-    .input("UserId", sql.Int, req.user.id)
-    .input("SetId", sql.Int, setId)
-    .input("FileName", sql.NVarChar(255), req.file.originalname)
-    .input("TotalRows", sql.Int, rows.length)
-    .input("SuccessRows", sql.Int, successRows)
-    .input("FailedRows", sql.Int, errors.length)
-    .query(`
-      INSERT INTO ImportLogs(UserId,SetId,FileName,TotalRows,SuccessRows,FailedRows)
-      VALUES(@UserId,@SetId,@FileName,@TotalRows,@SuccessRows,@FailedRows)
-    `);
+  await pool.query(`
+    INSERT INTO importlogs(userid,setid,filename,totalrows,successrows,failedrows)
+    VALUES($1,$2,$3,$4,$5,$6)`,
+    [req.user.id, setId, req.file.originalname, rows.length, successRows, errors.length]);
 
   res.json({
     message: "Import hoàn tất",

@@ -1,81 +1,92 @@
-const { sql } = require("../config/db");
 const { createNotification } = require("../utils/notifications");
 
 async function ensureTodayMissions(pool, userId) {
-  await pool.request().input("UserId", sql.Int, userId).query(`
-    INSERT INTO UserMissionProgress(UserId,MissionId,MissionDate,TargetValue)
-    SELECT @UserId,MissionId,CAST(GETDATE() AS date),TargetValue
-    FROM DailyMissions m
-    WHERE m.IsActive=1 AND NOT EXISTS(
-      SELECT 1 FROM UserMissionProgress p
-      WHERE p.UserId=@UserId AND p.MissionId=m.MissionId AND p.MissionDate=CAST(GETDATE() AS date)
-    )`);
+  await pool.query(`
+    INSERT INTO usermissionprogress(userid,missionid,missiondate,targetvalue)
+    SELECT $1,missionid,CURRENT_DATE,targetvalue
+    FROM dailymissions m
+    WHERE m.isactive=true
+      AND NOT EXISTS(
+        SELECT 1 FROM usermissionprogress p
+        WHERE p.userid=$1 AND p.missionid=m.missionid AND p.missiondate=CURRENT_DATE
+      )`, [userId]);
 }
 
-async function addPoints(pool, userId, points, column = "TotalPoints") {
+async function addPoints(pool, userId, points, column = "totalpoints") {
   if (!points) return;
-  const allowed = new Set(["TotalPoints", "StudyPoints", "QuizPoints", "GamePoints", "StreakBonus"]);
-  const pointColumn = allowed.has(column) ? column : "TotalPoints";
-  const updateSql = pointColumn === "TotalPoints"
-    ? "TotalPoints=TotalPoints+@Points"
-    : `${pointColumn}=${pointColumn}+@Points,TotalPoints=TotalPoints+@Points`;
-  const insertColumns = pointColumn === "TotalPoints" ? "UserId,TotalPoints" : `UserId,TotalPoints,${pointColumn}`;
-  const insertValues = pointColumn === "TotalPoints" ? "@UserId,@Points" : "@UserId,@Points,@Points";
-  await pool.request().input("UserId", sql.Int, userId).input("Points", sql.Int, points).query(`
-    IF OBJECT_ID(N'UserPoints',N'U') IS NOT NULL
-    MERGE UserPoints t USING(SELECT @UserId UserId)s ON t.UserId=s.UserId
-    WHEN MATCHED THEN UPDATE SET ${updateSql},UpdatedAt=GETDATE()
-    WHEN NOT MATCHED THEN INSERT(${insertColumns}) VALUES(${insertValues});`);
+  const allowed = new Set(["totalpoints", "studypoints", "quizpoints", "gamepoints", "streakbonus"]);
+  const col = allowed.has(String(column).toLowerCase()) ? String(column).toLowerCase() : "totalpoints";
+  if (col === "totalpoints") {
+    await pool.query(`
+      INSERT INTO userpoints(userid,totalpoints)
+      VALUES($1,$2)
+      ON CONFLICT(userid) DO UPDATE SET
+        totalpoints=userpoints.totalpoints+EXCLUDED.totalpoints,
+        updatedat=NOW()`, [userId, points]);
+    return;
+  }
+
+  await pool.query(`
+    INSERT INTO userpoints(userid,totalpoints,${col})
+    VALUES($1,$2,$2)
+    ON CONFLICT(userid) DO UPDATE SET
+      ${col}=userpoints.${col}+EXCLUDED.${col},
+      totalpoints=userpoints.totalpoints+EXCLUDED.totalpoints,
+      updatedat=NOW()`, [userId, points]);
 }
 
 async function updateMission(pool, userId, missionType, increment = 1) {
   if (!missionType || !increment) return [];
   await ensureTodayMissions(pool, userId);
-  const result = await pool.request()
-    .input("UserId", sql.Int, userId)
-    .input("MissionType", sql.NVarChar(100), missionType)
-    .input("Increment", sql.Int, Math.max(1, Number(increment) || 1))
-    .query(`
-      DECLARE @Completed TABLE(MissionId INT,MissionName NVARCHAR(200),RewardPoints INT);
-      UPDATE p SET
-        CurrentValue=CASE WHEN p.CurrentValue+@Increment>p.TargetValue THEN p.TargetValue ELSE p.CurrentValue+@Increment END,
-        IsCompleted=CASE WHEN p.CurrentValue+@Increment>=p.TargetValue THEN 1 ELSE p.IsCompleted END,
-        CompletedAt=CASE WHEN p.IsCompleted=0 AND p.CurrentValue+@Increment>=p.TargetValue THEN GETDATE() ELSE p.CompletedAt END,
-        UpdatedAt=GETDATE()
-      OUTPUT INSERTED.MissionId,m.MissionName,m.RewardPoints INTO @Completed
-      FROM UserMissionProgress p JOIN DailyMissions m ON m.MissionId=p.MissionId
-      WHERE p.UserId=@UserId AND p.MissionDate=CAST(GETDATE() AS date)
-        AND m.MissionType=@MissionType AND m.IsActive=1 AND p.IsCompleted=0;
-      SELECT * FROM @Completed;`);
-  const completed = result.recordset.filter((item) => item.RewardPoints >= 0);
-  for (const item of completed) {
-    await addPoints(pool, userId, item.RewardPoints);
+  const result = await pool.query(`
+    WITH updated AS (
+      UPDATE usermissionprogress p SET
+        currentvalue=LEAST(p.currentvalue+$3,p.targetvalue),
+        iscompleted=CASE WHEN p.currentvalue+$3>=p.targetvalue THEN true ELSE p.iscompleted END,
+        completedat=CASE WHEN p.iscompleted=false AND p.currentvalue+$3>=p.targetvalue THEN NOW() ELSE p.completedat END,
+        updatedat=NOW()
+      FROM dailymissions m
+      WHERE p.missionid=m.missionid
+        AND p.userid=$1 AND p.missiondate=CURRENT_DATE
+        AND m.missiontype=$2 AND m.isactive=true AND p.iscompleted=false
+      RETURNING m.missionid AS "MissionId",m.missionname AS "MissionName",m.rewardpoints AS "RewardPoints"
+    ) SELECT * FROM updated`,
+    [userId, missionType, Math.max(1, Number(increment) || 1)]
+  );
+  for (const item of result.rows) {
+    await addPoints(pool, userId, item.RewardPoints || 0);
     await createNotification(pool, userId, "Hoàn thành nhiệm vụ", `Bạn đã hoàn thành: ${item.MissionName}.`, "success", "missions.html");
   }
-  return completed;
+  return result.rows;
 }
 
 async function checkBadges(pool, userId) {
-  const metrics = await pool.request().input("UserId", sql.Int, userId).query(`
+  const metrics = await pool.query(`
     SELECT
-      (SELECT ISNULL(MAX(LongestStreak),0) FROM StudyStreaks WHERE UserId=@UserId) streak_days,
-      (SELECT ISNULL(SUM(RememberedCards),0) FROM StudyProgress WHERE UserId=@UserId) cards_learned,
-      (SELECT ISNULL(MAX(Score),0) FROM (
-        SELECT Score FROM QuizResults WHERE UserId=@UserId
-        UNION ALL SELECT Score FROM PracticeTests WHERE UserId=@UserId AND CompletedAt IS NOT NULL
-      ) q) quiz_score,
-      (SELECT COUNT(*) FROM GameResults WHERE UserId=@UserId) games_played,
-      (SELECT COUNT(*) FROM FlashcardSets WHERE UserId=@UserId) sets_created,
-      (SELECT COUNT(*) FROM UserMissionProgress WHERE UserId=@UserId AND IsCompleted=1) missions_completed`);
-  const values = metrics.recordset[0];
-  const badges = await pool.request().input("UserId", sql.Int, userId).query(`
-    SELECT b.* FROM Badges b
-    WHERE NOT EXISTS(SELECT 1 FROM UserBadges ub WHERE ub.UserId=@UserId AND ub.BadgeId=b.BadgeId)`);
+      COALESCE((SELECT MAX(longeststreak) FROM studystreaks WHERE userid=$1),0) AS streak_days,
+      COALESCE((SELECT SUM(rememberedcards) FROM studyprogress WHERE userid=$1),0) AS cards_learned,
+      COALESCE((SELECT MAX(score) FROM (
+        SELECT score FROM quizresults WHERE userid=$1
+        UNION ALL SELECT score FROM practicetests WHERE userid=$1 AND completedat IS NOT NULL
+      ) q),0) AS quiz_score,
+      COALESCE((SELECT COUNT(*) FROM gameresults WHERE userid=$1),0) AS games_played,
+      COALESCE((SELECT COUNT(*) FROM flashcardsets WHERE userid=$1),0) AS sets_created,
+      COALESCE((SELECT COUNT(*) FROM usermissionprogress WHERE userid=$1 AND iscompleted=true),0) AS missions_completed`,
+    [userId]
+  );
+  const values = metrics.rows[0];
+  const badges = await pool.query(`
+    SELECT badgeid AS "BadgeId", badgecode AS "BadgeCode", badgename AS "BadgeName",
+      description AS "Description", icon AS "Icon", conditiontype AS "ConditionType",
+      conditionvalue AS "ConditionValue"
+    FROM badges b
+    WHERE NOT EXISTS(SELECT 1 FROM userbadges ub WHERE ub.userid=$1 AND ub.badgeid=b.badgeid)`,
+    [userId]
+  );
   const earned = [];
-  for (const badge of badges.recordset) {
+  for (const badge of badges.rows) {
     if (Number(values[badge.ConditionType] || 0) < Number(badge.ConditionValue || 0)) continue;
-    await pool.request().input("UserId", sql.Int, userId).input("BadgeId", sql.Int, badge.BadgeId)
-      .query("INSERT INTO UserBadges(UserId,BadgeId) VALUES(@UserId,@BadgeId)");
+    await pool.query("INSERT INTO userbadges(userid,badgeid) VALUES($1,$2)", [userId, badge.BadgeId]);
     await addPoints(pool, userId, 50);
     await createNotification(pool, userId, "Bạn vừa nhận huy hiệu", `Bạn vừa nhận huy hiệu: ${badge.Icon || ""} ${badge.BadgeName}.`, "success", "badges.html");
     earned.push(badge);

@@ -1,5 +1,5 @@
 const express = require("express");
-const { getPool, sql } = require("../config/db");
+const { getPool } = require("../config/db");
 const auth = require("../middleware/authMiddleware");
 const asyncHandler = require("../utils/asyncHandler");
 const { updateMission, checkBadges } = require("../services/learningPlatform.service");
@@ -7,22 +7,16 @@ const { updateMission, checkBadges } = require("../services/learningPlatform.ser
 const router = express.Router();
 router.use(auth);
 
-function shuffle(items) {
-  return [...items].sort(() => Math.random() - 0.5);
-}
+const shuffle = (items) => [...items].sort(() => Math.random() - 0.5);
 
 router.get("/options", asyncHandler(async (_req, res) => {
   const pool = await getPool();
-  const result = await pool.request().query(`
-    SELECT c.CategoryId,c.CategoryName,COUNT(f.CardId) CardCount
-    FROM Categories c
-    JOIN FlashcardSets s ON s.CategoryId=c.CategoryId
-    JOIN Flashcards f ON f.SetId=s.SetId
-    WHERE s.IsPublic=1 AND s.IsHidden=0 AND s.ApprovalStatus=N'Approved'
-    GROUP BY c.CategoryId,c.CategoryName
-    HAVING COUNT(f.CardId)>0
-    ORDER BY c.CategoryName`);
-  res.json(result.recordset);
+  const result = await pool.query(`
+    SELECT c.categoryid AS "CategoryId",c.categoryname AS "CategoryName",COUNT(f.cardid)::int AS "CardCount"
+    FROM categories c JOIN flashcardsets s ON s.categoryid=c.categoryid JOIN flashcards f ON f.setid=s.setid
+    WHERE s.ispublic=true AND s.ishidden=false AND s.approvalstatus='Approved'
+    GROUP BY c.categoryid,c.categoryname HAVING COUNT(f.cardid)>0 ORDER BY c.categoryname`);
+  res.json(result.rows);
 }));
 
 router.post("/start", asyncHandler(async (req, res) => {
@@ -30,138 +24,92 @@ router.post("/start", asyncHandler(async (req, res) => {
   const timeLimitMinutes = Math.min(120, Math.max(1, Number(req.body.timeLimitMinutes) || 10));
   const categoryId = Number(req.body.categoryId) || null;
   const pool = await getPool();
-  const cardsResult = await pool.request()
-    .input("Total", sql.Int, totalQuestions)
-    .input("CategoryId", sql.Int, categoryId)
-    .query(`
-      SELECT TOP (@Total) f.CardId,f.Term,f.Definition
-      FROM Flashcards f JOIN FlashcardSets s ON s.SetId=f.SetId
-      WHERE s.IsPublic=1 AND s.IsHidden=0 AND s.ApprovalStatus=N'Approved'
-        AND (@CategoryId IS NULL OR s.CategoryId=@CategoryId)
-      ORDER BY NEWID()`);
-  const cards = cardsResult.recordset;
-  if (cards.length < 4) {
-    return res.status(400).json({ message: "Cần ít nhất 4 flashcard phù hợp để tạo bài kiểm tra." });
-  }
-  const answersResult = await pool.request()
-    .input("CategoryId", sql.Int, categoryId)
-    .query(`
-      SELECT DISTINCT f.Definition
-      FROM Flashcards f JOIN FlashcardSets s ON s.SetId=f.SetId
-      WHERE s.IsPublic=1 AND s.IsHidden=0 AND s.ApprovalStatus=N'Approved'
-        AND (@CategoryId IS NULL OR s.CategoryId=@CategoryId)`);
-  const answerPool = answersResult.recordset.map((row) => row.Definition);
-  if (answerPool.length < 4) {
-    return res.status(400).json({ message: "Cần ít nhất 4 đáp án khác nhau để tạo bài kiểm tra." });
-  }
-  const testResult = await pool.request()
-    .input("UserId", sql.Int, req.user.id)
-    .input("Title", sql.NVarChar(200), req.body.title?.trim() || "Bài kiểm tra luyện tập")
-    .input("CategoryId", sql.Int, categoryId)
-    .input("Total", sql.Int, cards.length)
-    .input("TimeLimit", sql.Int, timeLimitMinutes)
-    .query(`INSERT PracticeTests(UserId,Title,CategoryId,TotalQuestions,TimeLimitMinutes)
-      OUTPUT INSERTED.* VALUES(@UserId,@Title,@CategoryId,@Total,@TimeLimit)`);
-  const test = testResult.recordset[0];
-  const questions = [];
+  const cards = await pool.query(`
+    SELECT f.cardid AS "CardId",f.term AS "Term",f.definition AS "Definition"
+    FROM flashcards f JOIN flashcardsets s ON s.setid=f.setid
+    WHERE s.ispublic=true AND s.ishidden=false AND s.approvalstatus='Approved'
+      AND ($2::int IS NULL OR s.categoryid=$2)
+    ORDER BY RANDOM() LIMIT $1`, [totalQuestions, categoryId]);
+  if (cards.rows.length < 4) return res.status(400).json({ message: "Cần ít nhất 4 flashcard phù hợp để tạo bài kiểm tra." });
+  const answerPool = (await pool.query(`
+    SELECT DISTINCT f.definition AS "Definition"
+    FROM flashcards f JOIN flashcardsets s ON s.setid=f.setid
+    WHERE s.ispublic=true AND s.ishidden=false AND s.approvalstatus='Approved'
+      AND ($1::int IS NULL OR s.categoryid=$1)`, [categoryId])).rows.map((r) => r.Definition);
+  if (answerPool.length < 4) return res.status(400).json({ message: "Cần ít nhất 4 đáp án khác nhau để tạo bài kiểm tra." });
+  const client = await pool.connect();
   try {
-    for (const card of cards) {
-      const detailResult = await pool.request()
-        .input("TestId", sql.Int, test.TestId)
-        .input("CardId", sql.Int, card.CardId)
-        .input("Question", sql.NVarChar(1000), card.Term)
-        .input("Answer", sql.NVarChar(500), card.Definition)
-        .query(`INSERT PracticeTestDetails(TestId,CardId,QuestionText,CorrectAnswer)
-          OUTPUT INSERTED.DetailId VALUES(@TestId,@CardId,@Question,@Answer)`);
+    await client.query("BEGIN");
+    const test = await client.query(`
+      INSERT INTO practicetests(userid,title,categoryid,totalquestions,timelimitminutes)
+      VALUES($1,$2,$3,$4,$5)
+      RETURNING testid AS "TestId",userid AS "UserId",title AS "Title",categoryid AS "CategoryId",
+        totalquestions AS "TotalQuestions",timelimitminutes AS "TimeLimitMinutes"`,
+      [req.user.id, req.body.title?.trim() || "Bài kiểm tra luyện tập", categoryId, cards.rows.length, timeLimitMinutes]);
+    const questions = [];
+    for (const card of cards.rows) {
+      const detail = await client.query(`
+        INSERT INTO practicetestdetails(testid,cardid,questiontext,correctanswer)
+        VALUES($1,$2,$3,$4) RETURNING detailid AS "DetailId"`,
+        [test.rows[0].TestId, card.CardId, card.Term, card.Definition]);
       const distractors = shuffle(answerPool.filter((value) => value !== card.Definition)).slice(0, 3);
-      questions.push({
-        detailId: detailResult.recordset[0].DetailId,
-        cardId: card.CardId,
-        question: card.Term,
-        options: shuffle([...distractors, card.Definition])
-      });
+      questions.push({ detailId: detail.rows[0].DetailId, cardId: card.CardId, question: card.Term, options: shuffle([...distractors, card.Definition]) });
     }
+    await client.query("COMMIT");
+    res.status(201).json({ ...test.rows[0], questions });
   } catch (error) {
-    await pool.request().input("TestId", sql.Int, test.TestId)
-      .query("DELETE PracticeTests WHERE TestId=@TestId");
+    await client.query("ROLLBACK");
     throw error;
+  } finally {
+    client.release();
   }
-  res.status(201).json({ ...test, questions });
 }));
 
 router.post("/:testId/submit", asyncHandler(async (req, res) => {
   const pool = await getPool();
-  const testResult = await pool.request()
-    .input("TestId", sql.Int, req.params.testId)
-    .input("UserId", sql.Int, req.user.id)
-    .query(`SELECT * FROM PracticeTests
-      WHERE TestId=@TestId AND UserId=@UserId AND CompletedAt IS NULL`);
-  const test = testResult.recordset[0];
-  if (!test) return res.status(404).json({ message: "Bài kiểm tra không tồn tại hoặc đã nộp." });
-  const detailsResult = await pool.request().input("TestId", sql.Int, test.TestId)
-    .query("SELECT * FROM PracticeTestDetails WHERE TestId=@TestId ORDER BY DetailId");
+  const test = await pool.query("SELECT * FROM practicetests WHERE testid=$1 AND userid=$2 AND completedat IS NULL", [req.params.testId, req.user.id]);
+  if (!test.rows[0]) return res.status(404).json({ message: "Bài kiểm tra không tồn tại hoặc đã nộp." });
+  const details = await pool.query("SELECT * FROM practicetestdetails WHERE testid=$1 ORDER BY detailid", [req.params.testId]);
   const supplied = new Map((req.body.answers || []).map((item) => [Number(item.detailId), String(item.answer || "")]));
   let correct = 0;
   const review = [];
-  for (const detail of detailsResult.recordset) {
-    const userAnswer = supplied.get(detail.DetailId) || "";
-    const isCorrect = userAnswer.trim().localeCompare(detail.CorrectAnswer.trim(), undefined, { sensitivity: "accent" }) === 0;
+  for (const detail of details.rows) {
+    const userAnswer = supplied.get(detail.detailid) || "";
+    const isCorrect = userAnswer.trim().localeCompare(detail.correctanswer.trim(), undefined, { sensitivity: "accent" }) === 0;
     if (isCorrect) correct += 1;
-    await pool.request()
-      .input("DetailId", sql.Int, detail.DetailId)
-      .input("UserAnswer", sql.NVarChar(500), userAnswer)
-      .input("IsCorrect", sql.Bit, isCorrect)
-      .query("UPDATE PracticeTestDetails SET UserAnswer=@UserAnswer,IsCorrect=@IsCorrect WHERE DetailId=@DetailId");
-    review.push({
-      detailId: detail.DetailId,
-      question: detail.QuestionText,
-      userAnswer,
-      correctAnswer: detail.CorrectAnswer,
-      isCorrect
-    });
+    await pool.query("UPDATE practicetestdetails SET useranswer=$1,iscorrect=$2 WHERE detailid=$3", [userAnswer, isCorrect, detail.detailid]);
+    review.push({ detailId: detail.detailid, question: detail.questiontext, userAnswer, correctAnswer: detail.correctanswer, isCorrect });
   }
-  const wrong = detailsResult.recordset.length - correct;
-  const score = Math.round(correct * 100 / detailsResult.recordset.length);
+  const wrong = details.rows.length - correct;
+  const score = Math.round(correct * 100 / details.rows.length);
   const timeSpentSeconds = Math.max(0, Number(req.body.timeSpentSeconds) || 0);
-  await pool.request()
-    .input("TestId", sql.Int, test.TestId)
-    .input("Score", sql.Int, score)
-    .input("Correct", sql.Int, correct)
-    .input("Wrong", sql.Int, wrong)
-    .input("TimeSpent", sql.Int, timeSpentSeconds)
-    .input("UserId", sql.Int, req.user.id)
-    .query(`
-      UPDATE PracticeTests SET Score=@Score,CorrectAnswers=@Correct,WrongAnswers=@Wrong,
-        TimeSpentSeconds=@TimeSpent,CompletedAt=GETDATE() WHERE TestId=@TestId;
-      IF OBJECT_ID(N'UserPoints',N'U') IS NOT NULL
-      MERGE UserPoints t USING(SELECT @UserId UserId)s ON t.UserId=s.UserId
-      WHEN MATCHED THEN UPDATE SET QuizPoints=t.QuizPoints+@Score,
-        TotalPoints=t.TotalPoints+@Score,UpdatedAt=GETDATE()
-      WHEN NOT MATCHED THEN INSERT(UserId,TotalPoints,QuizPoints) VALUES(@UserId,@Score,@Score);`);
+  await pool.query(`
+    UPDATE practicetests SET score=$1,correctanswers=$2,wronganswers=$3,timespentseconds=$4,completedat=NOW()
+    WHERE testid=$5`, [score, correct, wrong, timeSpentSeconds, req.params.testId]);
+  await pool.query(`INSERT INTO userpoints(userid,totalpoints,quizpoints) VALUES($1,$2,$2)
+    ON CONFLICT(userid) DO UPDATE SET totalpoints=userpoints.totalpoints+$2,quizpoints=userpoints.quizpoints+$2,updatedat=NOW()`, [req.user.id, score]);
   await updateMission(pool, req.user.id, "complete_quiz", 1);
   await checkBadges(pool, req.user.id);
-  res.json({ testId: test.TestId, score, correctAnswers: correct, wrongAnswers: wrong, totalQuestions: review.length, timeSpentSeconds, review });
+  res.json({ testId: Number(req.params.testId), score, correctAnswers: correct, wrongAnswers: wrong, totalQuestions: review.length, timeSpentSeconds, review });
 }));
 
 router.get("/:testId/result", asyncHandler(async (req, res) => {
   const pool = await getPool();
-  const result = await pool.request()
-    .input("TestId", sql.Int, req.params.testId)
-    .input("UserId", sql.Int, req.user.id)
-    .query(`
-      SELECT * FROM PracticeTests WHERE TestId=@TestId AND UserId=@UserId AND CompletedAt IS NOT NULL;
-      SELECT DetailId,QuestionText question,UserAnswer,CorrectAnswer,IsCorrect
-      FROM PracticeTestDetails WHERE TestId=@TestId ORDER BY DetailId`);
-  if (!result.recordsets[0][0]) return res.status(404).json({ message: "Không tìm thấy kết quả." });
-  res.json({ ...result.recordsets[0][0], review: result.recordsets[1] });
+  const test = await pool.query(`SELECT testid AS "TestId",score AS "Score",correctanswers AS "CorrectAnswers",
+    wronganswers AS "WrongAnswers",totalquestions AS "TotalQuestions",timespentseconds AS "TimeSpentSeconds"
+    FROM practicetests WHERE testid=$1 AND userid=$2 AND completedat IS NOT NULL`, [req.params.testId, req.user.id]);
+  if (!test.rows[0]) return res.status(404).json({ message: "Không tìm thấy kết quả." });
+  const review = await pool.query(`SELECT detailid AS "DetailId",questiontext AS "question",useranswer AS "UserAnswer",
+    correctanswer AS "CorrectAnswer",iscorrect AS "IsCorrect" FROM practicetestdetails WHERE testid=$1 ORDER BY detailid`, [req.params.testId]);
+  res.json({ ...test.rows[0], review: review.rows });
 }));
 
 router.get("/history/mine", asyncHandler(async (req, res) => {
   const pool = await getPool();
-  const result = await pool.request().input("UserId", sql.Int, req.user.id)
-    .query(`SELECT TOP 30 * FROM PracticeTests WHERE UserId=@UserId
-      ORDER BY CreatedAt DESC`);
-  res.json(result.recordset);
+  const result = await pool.query(`SELECT testid AS "TestId",title AS "Title",score AS "Score",totalquestions AS "TotalQuestions",
+    correctanswers AS "CorrectAnswers",wronganswers AS "WrongAnswers",createdat AS "CreatedAt",completedat AS "CompletedAt"
+    FROM practicetests WHERE userid=$1 ORDER BY createdat DESC LIMIT 30`, [req.user.id]);
+  res.json(result.rows);
 }));
 
 module.exports = router;

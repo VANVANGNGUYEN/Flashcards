@@ -1,142 +1,68 @@
-const { sql } = require("../config/db");
-
-const zeroStats = {
-  newCardsStudied: 0,
-  reviewCardsStudied: 0,
-  quizCompleted: 0,
-  rememberedCards: 0,
-  difficultCards: 0
-};
-
-async function updateStreak(executor, userId) {
-  const result = await executor.request()
-    .input("UserId", sql.Int, userId)
-    .query(`
-      DECLARE @Today DATE = CAST(GETDATE() AS DATE);
-
-      IF NOT EXISTS (SELECT 1 FROM StudyStreaks WHERE UserId=@UserId)
-      BEGIN
-        INSERT INTO StudyStreaks(UserId,CurrentStreak,LongestStreak,LastStudyDate)
-        VALUES(@UserId,1,1,@Today);
-      END
-      ELSE
-      BEGIN
-        UPDATE StudyStreaks
-        SET CurrentStreak = CASE
-              WHEN LastStudyDate=@Today THEN CurrentStreak
-              WHEN LastStudyDate=DATEADD(DAY,-1,@Today) THEN CurrentStreak+1
-              ELSE 1
-            END,
-            LastStudyDate=@Today,
-            UpdatedAt=GETDATE()
-        WHERE UserId=@UserId AND (LastStudyDate IS NULL OR LastStudyDate<>@Today);
-
-        UPDATE StudyStreaks
-        SET LongestStreak=CASE WHEN CurrentStreak>LongestStreak THEN CurrentStreak ELSE LongestStreak END,
-            UpdatedAt=GETDATE()
-        WHERE UserId=@UserId;
-      END
-
-      SELECT CurrentStreak currentStreak,LongestStreak longestStreak,LastStudyDate lastStudyDate
-      FROM StudyStreaks WHERE UserId=@UserId;
-    `);
-  return result.recordset[0];
+async function updateStreak(pool, userId) {
+  await pool.query(`
+    INSERT INTO studystreaks(userid,currentstreak,longeststreak,laststudydate,updatedat)
+    VALUES($1,1,1,CURRENT_DATE,NOW())
+    ON CONFLICT(userid) DO UPDATE SET
+      currentstreak=CASE
+        WHEN studystreaks.laststudydate=CURRENT_DATE THEN studystreaks.currentstreak
+        WHEN studystreaks.laststudydate=CURRENT_DATE-INTERVAL '1 day' THEN studystreaks.currentstreak+1
+        ELSE 1 END,
+      laststudydate=CURRENT_DATE,
+      updatedat=NOW()`, [userId]);
+  await pool.query(
+    "UPDATE studystreaks SET longeststreak=GREATEST(longeststreak,currentstreak) WHERE userid=$1",
+    [userId]
+  );
 }
 
-async function incrementDailyStats(executor, userId, changes = {}) {
-  const values = { ...zeroStats, ...changes };
-  const result = await executor.request()
-    .input("UserId", sql.Int, userId)
-    .input("NewCardsStudied", sql.Int, values.newCardsStudied)
-    .input("ReviewCardsStudied", sql.Int, values.reviewCardsStudied)
-    .input("QuizCompleted", sql.Int, values.quizCompleted)
-    .input("RememberedCards", sql.Int, values.rememberedCards)
-    .input("DifficultCards", sql.Int, values.difficultCards)
-    .query(`
-      MERGE DailyLearningStats AS target
-      USING (SELECT @UserId UserId,CAST(GETDATE() AS DATE) StudyDate) AS source
-      ON target.UserId=source.UserId AND target.StudyDate=source.StudyDate
-      WHEN MATCHED THEN UPDATE SET
-        NewCardsStudied=target.NewCardsStudied+@NewCardsStudied,
-        ReviewCardsStudied=target.ReviewCardsStudied+@ReviewCardsStudied,
-        QuizCompleted=target.QuizCompleted+@QuizCompleted,
-        RememberedCards=target.RememberedCards+@RememberedCards,
-        DifficultCards=target.DifficultCards+@DifficultCards,
-        UpdatedAt=GETDATE()
-      WHEN NOT MATCHED THEN
-        INSERT(UserId,StudyDate,NewCardsStudied,ReviewCardsStudied,QuizCompleted,RememberedCards,DifficultCards)
-        VALUES(@UserId,CAST(GETDATE() AS DATE),@NewCardsStudied,@ReviewCardsStudied,@QuizCompleted,@RememberedCards,@DifficultCards)
-      OUTPUT INSERTED.*;
-    `);
-  return result.recordset[0];
+async function incrementDailyStats(pool, userId, changes = {}) {
+  const values = {
+    newCardsStudied: changes.newCardsStudied || 0,
+    reviewCardsStudied: changes.reviewCardsStudied || 0,
+    quizCompleted: changes.quizCompleted || 0,
+    rememberedCards: changes.rememberedCards || 0,
+    difficultCards: changes.difficultCards || 0
+  };
+  await pool.query(`
+    INSERT INTO dailylearningstats(
+      userid,studydate,newcardsstudied,reviewcardsstudied,quizcompleted,rememberedcards,difficultcards
+    ) VALUES($1,CURRENT_DATE,$2,$3,$4,$5,$6)
+    ON CONFLICT(userid,studydate) DO UPDATE SET
+      newcardsstudied=dailylearningstats.newcardsstudied+EXCLUDED.newcardsstudied,
+      reviewcardsstudied=dailylearningstats.reviewcardsstudied+EXCLUDED.reviewcardsstudied,
+      quizcompleted=dailylearningstats.quizcompleted+EXCLUDED.quizcompleted,
+      rememberedcards=dailylearningstats.rememberedcards+EXCLUDED.rememberedcards,
+      difficultcards=dailylearningstats.difficultcards+EXCLUDED.difficultcards,
+      updatedat=NOW()`,
+    [userId, values.newCardsStudied, values.reviewCardsStudied, values.quizCompleted, values.rememberedCards, values.difficultCards]
+  );
 }
 
-async function recordReviewResult(pool, userId, { cardId, result, rememberLevel }) {
-  const level = Number(rememberLevel);
-  if (!Number.isInteger(Number(cardId)) || !["remembered", "forgot"].includes(result) || ![1, 2, 3, 4].includes(level)) {
-    const error = new Error("Kết quả ôn tập không hợp lệ.");
-    error.status = 400;
-    throw error;
-  }
-
-  const transaction = new sql.Transaction(pool);
-  await transaction.begin();
-  try {
-    const cardCheck = await transaction.request().input("CardId", sql.Int, cardId)
-      .query("SELECT CardId FROM Flashcards WHERE CardId=@CardId");
-    if (!cardCheck.recordset[0]) {
-      const error = new Error("Không tìm thấy flashcard.");
-      error.status = 404;
-      throw error;
-    }
-
-    const previous = await transaction.request()
-      .input("UserId", sql.Int, userId).input("CardId", sql.Int, cardId)
-      .query("SELECT * FROM UserCardMemory WHERE UserId=@UserId AND CardId=@CardId");
-    const old = previous.recordset[0];
-    const correctCount = Number(old?.CorrectCount || 0) + (result === "remembered" ? 1 : 0);
-    const wrongCount = Number(old?.WrongCount || 0) + (result === "forgot" ? 1 : 0);
-    const finalLevel = result === "remembered" ? Math.max(level, 3) : Math.min(level, 2);
-    const isDifficult = result === "forgot" || !(correctCount >= 2 && wrongCount < 2) && Boolean(old?.IsDifficult);
-
-    const memory = await transaction.request()
-      .input("UserId", sql.Int, userId).input("CardId", sql.Int, cardId)
-      .input("RememberLevel", sql.Int, finalLevel)
-      .input("CorrectCount", sql.Int, correctCount).input("WrongCount", sql.Int, wrongCount)
-      .input("IsDifficult", sql.Bit, isDifficult)
-      .query(`
-        MERGE UserCardMemory AS target
-        USING (SELECT @UserId UserId,@CardId CardId) AS source
-        ON target.UserId=source.UserId AND target.CardId=source.CardId
-        WHEN MATCHED THEN UPDATE SET RememberLevel=@RememberLevel,CorrectCount=@CorrectCount,
-          WrongCount=@WrongCount,IsDifficult=@IsDifficult,LastReviewedAt=GETDATE(),
-          NextReviewAt=CASE @RememberLevel
-            WHEN 1 THEN DATEADD(MINUTE,10,GETDATE())
-            WHEN 2 THEN DATEADD(DAY,1,GETDATE())
-            WHEN 3 THEN DATEADD(DAY,3,GETDATE())
-            ELSE DATEADD(DAY,7,GETDATE()) END,
-          UpdatedAt=GETDATE()
-        WHEN NOT MATCHED THEN
-          INSERT(UserId,CardId,RememberLevel,CorrectCount,WrongCount,LastReviewedAt,NextReviewAt,IsDifficult)
-          VALUES(@UserId,@CardId,@RememberLevel,@CorrectCount,@WrongCount,GETDATE(),
-            CASE @RememberLevel WHEN 1 THEN DATEADD(MINUTE,10,GETDATE()) WHEN 2 THEN DATEADD(DAY,1,GETDATE())
-              WHEN 3 THEN DATEADD(DAY,3,GETDATE()) ELSE DATEADD(DAY,7,GETDATE()) END,@IsDifficult)
-        OUTPUT INSERTED.*;
-      `);
-
-    await incrementDailyStats(transaction, userId, {
-      newCardsStudied: old ? 0 : 1,
-      reviewCardsStudied: 1,
-      rememberedCards: result === "remembered" ? 1 : 0,
-      difficultCards: result === "forgot" ? 1 : 0
-    });
-    const streak = await updateStreak(transaction, userId);
-    await transaction.commit();
-    return { memory: memory.recordset[0], streak };
-  } catch (error) {
-    await transaction.rollback();
-    throw error;
-  }
+async function updateCardMemory(pool, userId, cardId, remembered, rememberLevel = 0) {
+  const correct = remembered ? 1 : 0;
+  const wrong = remembered ? 0 : 1;
+  const isDifficult = !remembered || rememberLevel <= 2;
+  const nextDays = remembered ? Math.max(1, rememberLevel) * 2 : 1;
+  await pool.query(`
+    INSERT INTO usercardmemory(
+      userid,cardid,rememberlevel,correctcount,wrongcount,lastreviewedat,nextreviewat,isdifficult
+    ) VALUES($1,$2,$3,$4,$5,NOW(),NOW()+($6 || ' days')::interval,$7)
+    ON CONFLICT(userid,cardid) DO UPDATE SET
+      rememberlevel=$3,
+      correctcount=usercardmemory.correctcount+$4,
+      wrongcount=usercardmemory.wrongcount+$5,
+      lastreviewedat=NOW(),
+      nextreviewat=NOW()+($6 || ' days')::interval,
+      isdifficult=$7,
+      updatedat=NOW()`,
+    [userId, cardId, rememberLevel, correct, wrong, nextDays, isDifficult]
+  );
+  await incrementDailyStats(pool, userId, {
+    reviewCardsStudied: 1,
+    rememberedCards: remembered ? 1 : 0,
+    difficultCards: isDifficult ? 1 : 0
+  });
+  await updateStreak(pool, userId);
 }
 
-module.exports = { updateStreak, incrementDailyStats, recordReviewResult };
+module.exports = { updateStreak, incrementDailyStats, updateCardMemory };

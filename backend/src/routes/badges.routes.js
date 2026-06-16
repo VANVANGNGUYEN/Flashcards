@@ -1,5 +1,5 @@
 const express = require("express");
-const { getPool, sql } = require("../config/db");
+const { getPool } = require("../config/db");
 const auth = require("../middleware/authMiddleware");
 const asyncHandler = require("../utils/asyncHandler");
 const { checkBadges } = require("../services/learningPlatform.service");
@@ -9,17 +9,19 @@ router.use(auth);
 
 router.get("/my", asyncHandler(async (req, res) => {
   const pool = await getPool();
-  const result = await pool.request().input("UserId", sql.Int, req.user.id).query(`
-    SELECT b.*,ub.EarnedAt,CAST(CASE WHEN ub.UserBadgeId IS NULL THEN 0 ELSE 1 END AS bit) IsEarned
-    FROM Badges b LEFT JOIN UserBadges ub ON ub.BadgeId=b.BadgeId AND ub.UserId=@UserId
-    ORDER BY IsEarned DESC,b.BadgeId`);
-  res.json(result.recordset);
+  const result = await pool.query(`
+    SELECT b.badgeid AS "BadgeId",b.badgecode AS "BadgeCode",b.badgename AS "BadgeName",
+      b.description AS "Description",b.icon AS "Icon",b.conditiontype AS "ConditionType",
+      b.conditionvalue AS "ConditionValue",ub.earnedat AS "EarnedAt",
+      (ub.userbadgeid IS NOT NULL) AS "IsEarned"
+    FROM badges b LEFT JOIN userbadges ub ON ub.badgeid=b.badgeid AND ub.userid=$1
+    ORDER BY "IsEarned" DESC,b.badgeid`, [req.user.id]);
+  res.json(result.rows);
 }));
 
 router.post("/check", asyncHandler(async (req, res) => {
   const pool = await getPool();
-  const earned = await checkBadges(pool, req.user.id);
-  res.json({ earned });
+  res.json({ earned: await checkBadges(pool, req.user.id) });
 }));
 
 module.exports = router;

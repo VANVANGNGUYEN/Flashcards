@@ -1,89 +1,59 @@
 require("dotenv").config();
 
-const sql = require("mssql/msnodesqlv8");
-const nativeSql = require("msnodesqlv8");
+const { Pool } = require("pg");
 
-const server = process.env.DB_SERVER || "localhost\\SQLEXPRESS";
-const database = process.env.DB_DATABASE || "VocabularyFlashcardDB";
-const odbcDriver = process.env.DB_ODBC_DRIVER || "ODBC Driver 18 for SQL Server";
-const connectionString = [
-  `Driver={${odbcDriver}}`,
-  `Server=${server}`,
-  `Database=${database}`,
-  "Trusted_Connection=Yes",
-  "Encrypt=No",
-  "TrustServerCertificate=Yes"
-].join(";");
+if (!process.env.DATABASE_URL) {
+  throw new Error("Thiếu DATABASE_URL trong backend/.env");
+}
 
-const config = {
-  server,
-  database,
-  driver: "msnodesqlv8",
-  connectionString,
-  options: {
-    trustedConnection: true,
-    encrypt: false,
-    trustServerCertificate: true,
-    enableArithAbort: true
-  },
-  pool: {
-    max: 10,
-    min: 0,
-    idleTimeoutMillis: 30000
-  }
-};
+const pool = new Pool({
+  connectionString: process.env.DATABASE_URL,
+  ssl: { rejectUnauthorized: false }
+});
 
-function formatSqlError(error) {
-  const source = error?.sqlDiagnostic || error?.originalError || error;
+pool.on("error", (error) => {
+  console.error("PostgreSQL pool error:");
+  console.error(formatDbError(error));
+});
 
+function formatDbError(error) {
   return {
     name: error?.name,
-    message: source?.message || error?.message || String(error),
-    code: source?.code || error?.code,
-    sqlState: source?.sqlState,
-    details: source?.details || error?.details
+    message: error?.message || String(error),
+    code: error?.code,
+    detail: error?.detail,
+    table: error?.table,
+    constraint: error?.constraint
   };
 }
 
-function diagnoseNativeConnection() {
-  return new Promise((resolve) => {
-    nativeSql.open(connectionString, (error, connection) => {
-      if (connection) connection.close(() => {});
-      resolve(error || null);
-    });
-  });
+function query(text, params = []) {
+  return pool.query(text, params);
 }
 
-const poolPromise = new sql.ConnectionPool(config)
-  .connect()
-  .then((pool) => {
-    pool.on("error", (error) => {
-      console.error("SQL Server connection pool error:");
-      console.error(formatSqlError(error));
-    });
-    return pool;
-  })
-  .catch(async (error) => {
-    error.sqlDiagnostic = await diagnoseNativeConnection();
-    console.error("Không thể kết nối SQL Server:");
-    console.error(formatSqlError(error));
-    throw error;
-  });
-
-function connectDatabase() {
-  return poolPromise;
+async function getPool() {
+  return pool;
 }
 
-function getPool() {
-  return poolPromise;
-}
+const poolPromise = pool.query("SELECT 1").then(() => pool);
+
+const sql = {
+  Int: "int",
+  Bit: "boolean",
+  DateTime: "datetime",
+  Date: "date",
+  NVarChar: () => "text",
+  MAX: "max"
+};
 
 module.exports = {
-  sql,
-  config,
-  poolPromise,
+  pool,
+  query,
   getPool,
-  connectDatabase,
-  formatSqlError,
-  connectionString
+  poolPromise,
+  connectDatabase: getPool,
+  formatSqlError: formatDbError,
+  formatDbError,
+  sql,
+  config: { database: "Neon PostgreSQL" }
 };

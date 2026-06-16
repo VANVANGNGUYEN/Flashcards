@@ -1,5 +1,5 @@
 const express = require("express");
-const { getPool, sql } = require("../config/db");
+const { getPool } = require("../config/db");
 const auth = require("../middleware/authMiddleware");
 const asyncHandler = require("../utils/asyncHandler");
 
@@ -8,28 +8,27 @@ router.use(auth);
 
 router.get("/", asyncHandler(async (req, res) => {
   const pool = await getPool();
-  const result = await pool.request().input("UserId", sql.Int, req.user.id)
-    .query(`SELECT s.*,u.FullName AuthorName,c.CategoryName,
-      (SELECT COUNT(*) FROM Flashcards WHERE SetId=s.SetId) CardCount,CAST(1 AS BIT) IsFavorite
-      FROM Favorites f JOIN FlashcardSets s ON s.SetId=f.SetId JOIN Users u ON u.UserId=s.UserId
-      LEFT JOIN Categories c ON c.CategoryId=s.CategoryId
-      WHERE f.UserId=@UserId AND s.IsHidden=0 ORDER BY f.CreatedAt DESC`);
-  res.json(result.recordset);
+  const result = await pool.query(`
+    SELECT s.setid AS "SetId",s.title AS "Title",s.description AS "Description",s.studycount AS "StudyCount",
+      u.fullname AS "AuthorName",c.categoryname AS "CategoryName",
+      (SELECT COUNT(*)::int FROM flashcards f WHERE f.setid=s.setid) AS "CardCount",
+      true AS "IsFavorite"
+    FROM favorites fav JOIN flashcardsets s ON s.setid=fav.setid
+    JOIN users u ON u.userid=s.userid LEFT JOIN categories c ON c.categoryid=s.categoryid
+    WHERE fav.userid=$1 ORDER BY fav.createdat DESC`, [req.user.id]);
+  res.json(result.rows);
 }));
 
 router.post("/:setId", asyncHandler(async (req, res) => {
   const pool = await getPool();
-  await pool.request().input("UserId", sql.Int, req.user.id).input("SetId", sql.Int, req.params.setId)
-    .query(`IF NOT EXISTS(SELECT 1 FROM Favorites WHERE UserId=@UserId AND SetId=@SetId)
-      INSERT INTO Favorites(UserId,SetId) VALUES(@UserId,@SetId)`);
-  res.status(201).json({ message: "Đã lưu vào danh sách yêu thích." });
+  await pool.query("INSERT INTO favorites(userid,setid) VALUES($1,$2) ON CONFLICT(userid,setid) DO NOTHING", [req.user.id, req.params.setId]);
+  res.status(201).json({ message: "Đã lưu vào yêu thích." });
 }));
 
 router.delete("/:setId", asyncHandler(async (req, res) => {
   const pool = await getPool();
-  await pool.request().input("UserId", sql.Int, req.user.id).input("SetId", sql.Int, req.params.setId)
-    .query("DELETE FROM Favorites WHERE UserId=@UserId AND SetId=@SetId");
-  res.json({ message: "Đã bỏ khỏi danh sách yêu thích." });
+  await pool.query("DELETE FROM favorites WHERE userid=$1 AND setid=$2", [req.user.id, req.params.setId]);
+  res.json({ message: "Đã bỏ yêu thích." });
 }));
 
 module.exports = router;

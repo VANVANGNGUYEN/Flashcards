@@ -2,7 +2,7 @@ const express = require("express");
 const PDFDocument = require("pdfkit");
 const fs = require("fs");
 const path = require("path");
-const { getPool, sql } = require("../config/db");
+const { getPool } = require("../config/db");
 const auth = require("../middleware/authMiddleware");
 const asyncHandler = require("../utils/asyncHandler");
 
@@ -13,76 +13,59 @@ function range(type) {
   const end = new Date();
   const start = new Date();
   start.setDate(end.getDate() - (type === "monthly" ? 29 : 6));
-  return {
-    type,
-    start: start.toISOString().slice(0, 10),
-    end: end.toISOString().slice(0, 10)
-  };
+  return { type, start: start.toISOString().slice(0, 10), end: end.toISOString().slice(0, 10) };
 }
 
 async function buildReport(pool, userId, type) {
   const r = range(type);
-  const result = await pool.request()
-    .input("UserId", sql.Int, userId)
-    .input("StartDate", sql.Date, r.start)
-    .input("EndDate", sql.Date, r.end)
-    .input("ReportType", sql.NVarChar(20), type)
-    .query(`
-      SELECT CONVERT(char(10),d.StudyDate,23) StudyDate,
-        ISNULL(s.NewCardsStudied,0) NewCards,ISNULL(s.ReviewCardsStudied,0) Reviews,
-        ISNULL(s.QuizCompleted,0) Quizzes,
-        (SELECT COUNT(*) FROM GameResults g WHERE g.UserId=@UserId AND CAST(g.PlayedAt AS date)=d.StudyDate) Games
-      FROM (SELECT DATEADD(DAY,-v.n,@EndDate) StudyDate FROM (
-        VALUES(0),(1),(2),(3),(4),(5),(6),(7),(8),(9),(10),(11),(12),(13),(14),(15),(16),(17),(18),(19),(20),(21),(22),(23),(24),(25),(26),(27),(28),(29)
-      ) v(n) WHERE DATEADD(DAY,-v.n,@EndDate)>=@StartDate) d
-      LEFT JOIN DailyLearningStats s ON s.UserId=@UserId AND s.StudyDate=d.StudyDate ORDER BY d.StudyDate;
-      SELECT
-        (SELECT ISNULL(SUM(NewCardsStudied),0) FROM DailyLearningStats WHERE UserId=@UserId AND StudyDate BETWEEN @StartDate AND @EndDate) TotalCardsStudied,
-        (SELECT ISNULL(SUM(ReviewCardsStudied),0) FROM DailyLearningStats WHERE UserId=@UserId AND StudyDate BETWEEN @StartDate AND @EndDate) TotalReviews,
-        (SELECT COUNT(*) FROM QuizResults WHERE UserId=@UserId AND CAST(TakenAt AS date) BETWEEN @StartDate AND @EndDate) TotalQuizzes,
-        (SELECT COUNT(*) FROM GameResults WHERE UserId=@UserId AND CAST(PlayedAt AS date) BETWEEN @StartDate AND @EndDate) TotalGames,
-        (SELECT ISNULL(AVG(CAST(Score AS float)),0) FROM QuizResults WHERE UserId=@UserId AND CAST(TakenAt AS date) BETWEEN @StartDate AND @EndDate) AverageQuizScore,
-        (SELECT COUNT(*) FROM UserCardMemory WHERE UserId=@UserId AND IsDifficult=1) DifficultCardsCount,
-        (SELECT ISNULL(MAX(CurrentStreak),0) FROM StudyStreaks WHERE UserId=@UserId) StreakDays;
-      SELECT TOP 1 CONVERT(char(10),StudyDate,23) StudyDate,(NewCardsStudied+ReviewCardsStudied+QuizCompleted) Activity
-      FROM DailyLearningStats WHERE UserId=@UserId AND StudyDate BETWEEN @StartDate AND @EndDate
-      ORDER BY (NewCardsStudied+ReviewCardsStudied+QuizCompleted) DESC;
-      SELECT TOP 1 s.SetId,s.Title,COUNT(*) ActivityCount
-      FROM StudyProgress p JOIN FlashcardSets s ON s.SetId=p.SetId
-      WHERE p.UserId=@UserId AND CAST(p.LastStudiedAt AS date) BETWEEN @StartDate AND @EndDate
-      GROUP BY s.SetId,s.Title ORDER BY COUNT(*) DESC;
-      SELECT TOP 8 f.Term,f.Definition,m.WrongCount
-      FROM UserCardMemory m JOIN Flashcards f ON f.CardId=m.CardId
-      WHERE m.UserId=@UserId ORDER BY m.WrongCount DESC,m.LastReviewedAt DESC;
-      MERGE LearningReports t
-      USING(SELECT @UserId UserId,@ReportType ReportType,@StartDate StartDate,@EndDate EndDate)s
-      ON t.UserId=s.UserId AND t.ReportType=s.ReportType AND t.StartDate=s.StartDate AND t.EndDate=s.EndDate
-      WHEN MATCHED THEN UPDATE SET GeneratedAt=GETDATE()
-      WHEN NOT MATCHED THEN INSERT(UserId,ReportType,StartDate,EndDate) VALUES(@UserId,@ReportType,@StartDate,@EndDate);`);
-  const summary = result.recordsets[1][0];
+  const daily = await pool.query(`
+    SELECT d::date::text AS "StudyDate",
+      COALESCE(s.newcardsstudied,0) AS "NewCards",
+      COALESCE(s.reviewcardsstudied,0) AS "Reviews",
+      COALESCE(s.quizcompleted,0) AS "Quizzes",
+      (SELECT COUNT(*)::int FROM gameresults g WHERE g.userid=$1 AND g.playedat::date=d::date) AS "Games"
+    FROM generate_series($2::date,$3::date,INTERVAL '1 day') d
+    LEFT JOIN dailylearningstats s ON s.userid=$1 AND s.studydate=d::date
+    ORDER BY d`, [userId, r.start, r.end]);
+  const summary = await pool.query(`SELECT
+    COALESCE((SELECT SUM(newcardsstudied)::int FROM dailylearningstats WHERE userid=$1 AND studydate BETWEEN $2 AND $3),0) AS "TotalCardsStudied",
+    COALESCE((SELECT SUM(reviewcardsstudied)::int FROM dailylearningstats WHERE userid=$1 AND studydate BETWEEN $2 AND $3),0) AS "TotalReviews",
+    (SELECT COUNT(*)::int FROM quizresults WHERE userid=$1 AND takenat::date BETWEEN $2 AND $3) AS "TotalQuizzes",
+    (SELECT COUNT(*)::int FROM gameresults WHERE userid=$1 AND playedat::date BETWEEN $2 AND $3) AS "TotalGames",
+    COALESCE((SELECT AVG(score)::float FROM quizresults WHERE userid=$1 AND takenat::date BETWEEN $2 AND $3),0) AS "AverageQuizScore",
+    (SELECT COUNT(*)::int FROM usercardmemory WHERE userid=$1 AND isdifficult=true) AS "DifficultCardsCount",
+    COALESCE((SELECT MAX(currentstreak) FROM studystreaks WHERE userid=$1),0) AS "StreakDays"`, [userId, r.start, r.end]);
+  const bestDay = await pool.query(`SELECT studydate::text AS "StudyDate",(newcardsstudied+reviewcardsstudied+quizcompleted) AS "Activity"
+    FROM dailylearningstats WHERE userid=$1 AND studydate BETWEEN $2 AND $3 ORDER BY "Activity" DESC LIMIT 1`, [userId, r.start, r.end]);
+  const topSet = await pool.query(`SELECT s.setid AS "SetId",s.title AS "Title",COUNT(*)::int AS "ActivityCount"
+    FROM studyprogress p JOIN flashcardsets s ON s.setid=p.setid
+    WHERE p.userid=$1 AND p.laststudiedat::date BETWEEN $2 AND $3
+    GROUP BY s.setid,s.title ORDER BY COUNT(*) DESC LIMIT 1`, [userId, r.start, r.end]);
+  const wrongWords = await pool.query(`SELECT f.term AS "Term",f.definition AS "Definition",m.wrongcount AS "WrongCount"
+    FROM usercardmemory m JOIN flashcards f ON f.cardid=m.cardid WHERE m.userid=$1 ORDER BY m.wrongcount DESC LIMIT 8`, [userId]);
+  await pool.query(`INSERT INTO learningreports(userid,reporttype,startdate,enddate,totalcardsstudied,totalreviews,totalquizzes,totalgames,averagequizscore,difficultcardscount,streakdays)
+    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+    ON CONFLICT(userid,reporttype,startdate,enddate) DO UPDATE SET generatedat=NOW()`,
+    [userId, type, r.start, r.end, summary.rows[0].TotalCardsStudied, summary.rows[0].TotalReviews, summary.rows[0].TotalQuizzes, summary.rows[0].TotalGames, summary.rows[0].AverageQuizScore, summary.rows[0].DifficultCardsCount, summary.rows[0].StreakDays]);
+  const s = summary.rows[0];
   return {
     reportType: type,
     startDate: r.start,
     endDate: r.end,
-    daily: result.recordsets[0],
-    summary,
-    bestDay: result.recordsets[2][0] || null,
-    topSet: result.recordsets[3][0] || null,
-    wrongWords: result.recordsets[4],
+    daily: daily.rows,
+    summary: s,
+    bestDay: bestDay.rows[0] || null,
+    topSet: topSet.rows[0] || null,
+    wrongWords: wrongWords.rows,
     suggestions: [
-      summary.AverageQuizScore < 80 ? "Ôn lại các từ sai nhiều và làm quiz ngắn mỗi ngày." : "Duy trì nhịp học hiện tại, bạn đang có điểm quiz ổn.",
-      summary.TotalCardsStudied < (type === "monthly" ? 80 : 20) ? "Thử tạo thêm flashcard từ đoạn văn để tăng vốn từ nhanh hơn." : "Bạn đã học khá đều, hãy ưu tiên review để nhớ lâu."
+      s.AverageQuizScore < 80 ? "Ôn lại các từ sai nhiều và làm quiz ngắn mỗi ngày." : "Duy trì nhịp học hiện tại, bạn đang có điểm quiz ổn.",
+      s.TotalCardsStudied < (type === "monthly" ? 80 : 20) ? "Thử tạo thêm flashcard từ đoạn văn để tăng vốn từ nhanh hơn." : "Bạn đã học khá đều, hãy ưu tiên review để nhớ lâu."
     ]
   };
 }
 
-router.get("/weekly", asyncHandler(async (req, res) => {
-  res.json(await buildReport(await getPool(), req.user.id, "weekly"));
-}));
-
-router.get("/monthly", asyncHandler(async (req, res) => {
-  res.json(await buildReport(await getPool(), req.user.id, "monthly"));
-}));
+router.get("/weekly", asyncHandler(async (req, res) => res.json(await buildReport(await getPool(), req.user.id, "weekly"))));
+router.get("/monthly", asyncHandler(async (req, res) => res.json(await buildReport(await getPool(), req.user.id, "monthly"))));
 
 router.get("/export-pdf", asyncHandler(async (req, res) => {
   const type = req.query.type === "monthly" ? "monthly" : "weekly";

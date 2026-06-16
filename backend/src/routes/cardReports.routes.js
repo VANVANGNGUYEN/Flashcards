@@ -1,25 +1,56 @@
-const express=require("express"),{getPool,sql}=require("../config/db");
-const auth=require("../middleware/authMiddleware"),admin=require("../middleware/adminMiddleware"),asyncHandler=require("../utils/asyncHandler");
-const {createNotification}=require("../utils/notifications"),router=express.Router();
-const reasons=["wrong_definition","wrong_pronunciation","wrong_example","wrong_example_meaning","inappropriate_image","spam","other"];
-router.post("/",auth,asyncHandler(async(req,res)=>{
- if(!reasons.includes(req.body.reasonType))return res.status(400).json({message:"Loại báo lỗi không hợp lệ."});
- const p=await getPool(),card=await p.request().input("CardId",sql.Int,req.body.cardId).query("SELECT CardId,SetId,Term FROM Flashcards WHERE CardId=@CardId");
- if(!card.recordset[0])return res.status(404).json({message:"Không tìm thấy flashcard."});
- const r=await p.request().input("UserId",sql.Int,req.user.id).input("CardId",sql.Int,req.body.cardId).input("SetId",sql.Int,card.recordset[0].SetId)
-  .input("Reason",sql.NVarChar(50),req.body.reasonType).input("Description",sql.NVarChar(1000),req.body.description?.trim()||"")
-  .query("INSERT CardReports(UserId,CardId,SetId,ReasonType,Description) OUTPUT INSERTED.* VALUES(@UserId,@CardId,@SetId,@Reason,@Description)");
- const admins=await p.request().query("SELECT UserId FROM Users WHERE Role=N'Admin' AND Status=N'Active'");
- for(const a of admins.recordset)await createNotification(p,a.UserId,"Báo lỗi flashcard mới",`Từ "${card.recordset[0].Term}" vừa được báo lỗi.`,"warning","admin-card-reports.html");
- res.status(201).json(r.recordset[0]);
+const express = require("express");
+const { getPool } = require("../config/db");
+const auth = require("../middleware/authMiddleware");
+const admin = require("../middleware/adminMiddleware");
+const asyncHandler = require("../utils/asyncHandler");
+const { createNotification } = require("../utils/notifications");
+
+const router = express.Router();
+const reasons = ["wrong_definition","wrong_pronunciation","wrong_example","wrong_example_meaning","inappropriate_image","spam","other"];
+
+router.post("/", auth, asyncHandler(async (req, res) => {
+  if (!reasons.includes(req.body.reasonType)) return res.status(400).json({ message: "Loại báo lỗi không hợp lệ." });
+  const pool = await getPool();
+  const card = await pool.query("SELECT cardid,setid,term FROM flashcards WHERE cardid=$1", [req.body.cardId]);
+  if (!card.rows[0]) return res.status(404).json({ message: "Không tìm thấy flashcard." });
+  const result = await pool.query(`
+    INSERT INTO cardreports(userid,cardid,setid,reasontype,description)
+    VALUES($1,$2,$3,$4,$5)
+    RETURNING cardreportid AS "CardReportId",userid AS "UserId",cardid AS "CardId",setid AS "SetId",
+      reasontype AS "ReasonType",description AS "Description",status AS "Status",createdat AS "CreatedAt"`,
+    [req.user.id, req.body.cardId, card.rows[0].setid, req.body.reasonType, req.body.description?.trim() || ""]);
+  const admins = await pool.query("SELECT userid FROM users WHERE role='Admin' AND status='Active'");
+  for (const item of admins.rows) {
+    await createNotification(pool, item.userid, "Báo lỗi flashcard mới", `Từ "${card.rows[0].term}" vừa được báo lỗi.`, "warning", "admin-card-reports.html");
+  }
+  res.status(201).json(result.rows[0]);
 }));
-router.get("/admin",auth,admin,asyncHandler(async(req,res)=>{const p=await getPool(),r=await p.request().query(`SELECT cr.*,f.Term,f.Definition,f.Example,f.ExampleMeaning,s.Title SetTitle,u.FullName ReporterName FROM CardReports cr JOIN Flashcards f ON f.CardId=cr.CardId LEFT JOIN FlashcardSets s ON s.SetId=cr.SetId JOIN Users u ON u.UserId=cr.UserId ORDER BY CASE cr.Status WHEN N'Pending' THEN 0 ELSE 1 END,cr.CreatedAt DESC`);res.json(r.recordset)}));
-router.put("/admin/:id/status",auth,admin,asyncHandler(async(req,res)=>{
- const status=["Resolved","Rejected"].includes(req.body.status)?req.body.status:"Pending",p=await getPool();
- const r=await p.request().input("Id",sql.Int,req.params.id).input("Status",sql.NVarChar(20),status).input("Note",sql.NVarChar(1000),req.body.adminNote?.trim()||"")
-  .query("UPDATE CardReports SET Status=@Status,AdminNote=@Note,UpdatedAt=GETDATE() OUTPUT INSERTED.* WHERE CardReportId=@Id");
- if(!r.recordset[0])return res.status(404).json({message:"Không tìm thấy báo lỗi."});
- await createNotification(p,r.recordset[0].UserId,"Báo lỗi đã được xử lý",`Báo lỗi flashcard của bạn có trạng thái: ${status}.`,"info","notifications.html");
- res.json(r.recordset[0]);
+
+router.get("/admin", auth, admin, asyncHandler(async (_req, res) => {
+  const pool = await getPool();
+  const result = await pool.query(`
+    SELECT cr.cardreportid AS "CardReportId",cr.userid AS "UserId",cr.cardid AS "CardId",cr.setid AS "SetId",
+      cr.reasontype AS "ReasonType",cr.description AS "Description",cr.status AS "Status",cr.adminnote AS "AdminNote",
+      cr.createdat AS "CreatedAt",cr.updatedat AS "UpdatedAt",f.term AS "Term",f.definition AS "Definition",
+      f.example AS "Example",f.examplemeaning AS "ExampleMeaning",s.title AS "SetTitle",u.fullname AS "ReporterName"
+    FROM cardreports cr JOIN flashcards f ON f.cardid=cr.cardid
+    LEFT JOIN flashcardsets s ON s.setid=cr.setid
+    JOIN users u ON u.userid=cr.userid
+    ORDER BY CASE WHEN cr.status='Pending' THEN 0 ELSE 1 END,cr.createdat DESC`);
+  res.json(result.rows);
 }));
-module.exports=router;
+
+router.put("/admin/:id/status", auth, admin, asyncHandler(async (req, res) => {
+  const status = ["Resolved","Rejected"].includes(req.body.status) ? req.body.status : "Pending";
+  const pool = await getPool();
+  const result = await pool.query(`
+    UPDATE cardreports SET status=$1,adminnote=$2,updatedat=NOW()
+    WHERE cardreportid=$3
+    RETURNING cardreportid AS "CardReportId",userid AS "UserId",status AS "Status"`,
+    [status, req.body.adminNote?.trim() || "", req.params.id]);
+  if (!result.rows[0]) return res.status(404).json({ message: "Không tìm thấy báo lỗi." });
+  await createNotification(pool, result.rows[0].UserId, "Báo lỗi đã được xử lý", `Báo lỗi flashcard của bạn có trạng thái: ${status}.`, "info", "notifications.html");
+  res.json(result.rows[0]);
+}));
+
+module.exports = router;

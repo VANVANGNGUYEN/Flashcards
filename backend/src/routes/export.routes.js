@@ -4,7 +4,7 @@ const ExcelJS = require("exceljs");
 const PDFDocument = require("pdfkit");
 const fs = require("fs");
 const path = require("path");
-const { getPool, sql } = require("../config/db");
+const { getPool } = require("../config/db");
 const asyncHandler = require("../utils/asyncHandler");
 
 const router = express.Router();
@@ -21,26 +21,20 @@ function csvCell(value) {
 async function loadSet(req) {
   const user = viewer(req);
   const pool = await getPool();
-  const result = await pool.request()
-    .input("SetId", sql.Int, req.params.setId)
-    .input("ViewerId", sql.Int, user?.id || 0)
-    .input("IsAdmin", sql.Bit, user?.role === "Admin")
-    .query(`
-      SELECT s.SetId,s.UserId,s.Title,s.Description,u.FullName AuthorName
-      FROM FlashcardSets s JOIN Users u ON u.UserId=s.UserId
-      WHERE s.SetId=@SetId AND
-        (s.UserId=@ViewerId OR @IsAdmin=1 OR
-         (s.IsPublic=1 AND s.IsHidden=0 AND s.ApprovalStatus=N'Approved'));
-      SELECT CardId,Term,Definition,Pronunciation,PartOfSpeech,Example,ExampleMeaning
-      FROM Flashcards WHERE SetId=@SetId ORDER BY CardId`);
-  return { pool, user, set: result.recordsets[0][0], cards: result.recordsets[1] };
+  const set = await pool.query(`
+    SELECT s.setid AS "SetId",s.userid AS "UserId",s.title AS "Title",s.description AS "Description",u.fullname AS "AuthorName"
+    FROM flashcardsets s JOIN users u ON u.userid=s.userid
+    WHERE s.setid=$1 AND (s.userid=$2 OR $3=true OR (s.ispublic=true AND s.ishidden=false AND s.approvalstatus='Approved'))`,
+    [req.params.setId, user?.id || 0, user?.role === "Admin"]);
+  const cards = await pool.query(`SELECT cardid AS "CardId",term AS "Term",definition AS "Definition",
+    pronunciation AS "Pronunciation",partofspeech AS "PartOfSpeech",example AS "Example",examplemeaning AS "ExampleMeaning"
+    FROM flashcards WHERE setid=$1 ORDER BY cardid`, [req.params.setId]);
+  return { pool, user, set: set.rows[0], cards: cards.rows };
 }
 
 async function logExport(pool, user, setId, type) {
   if (!user) return;
-  await pool.request().input("UserId", sql.Int, user.id).input("SetId", sql.Int, setId)
-    .input("Type", sql.NVarChar(20), type)
-    .query("INSERT ExportLogs(UserId,SetId,ExportType) VALUES(@UserId,@SetId,@Type)");
+  await pool.query("INSERT INTO exportlogs(userid,setid,exporttype) VALUES($1,$2,$3)", [user.id, setId, type]);
 }
 
 router.get("/set/:setId/csv", asyncHandler(async (req, res) => {
@@ -84,14 +78,11 @@ router.get("/set/:setId/pdf", asyncHandler(async (req, res) => {
   if (fs.existsSync(fontPath)) document.font(fontPath);
   document.pipe(res);
   document.fontSize(20).text(data.set.Title);
-  document.moveDown(0.3).fontSize(10).fillColor("#64748b")
-    .text(`Tác giả: ${data.set.AuthorName} | ${data.cards.length} từ`);
+  document.moveDown(0.3).fontSize(10).fillColor("#64748b").text(`Tác giả: ${data.set.AuthorName} | ${data.cards.length} từ`);
   document.moveDown();
   data.cards.forEach((card, index) => {
-    document.fillColor("#0f172a").fontSize(13).text(`${index + 1}. ${card.Term}`, { continued: true });
-    if (card.Pronunciation) document.fillColor("#64748b").text(`  ${card.Pronunciation}`);
-    else document.text("");
-    document.fillColor("#334155").fontSize(11).text(card.Definition);
+    document.fillColor("#0f172a").fontSize(13).text(`${index + 1}. ${card.Term}`);
+    document.fillColor("#334155").fontSize(11).text(card.Definition || "");
     if (card.Example) document.fillColor("#475569").fontSize(9).text(`Ví dụ: ${card.Example}`);
     if (card.ExampleMeaning) document.text(`Nghĩa: ${card.ExampleMeaning}`);
     document.moveDown(0.7);

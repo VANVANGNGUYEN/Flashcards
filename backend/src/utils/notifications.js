@@ -1,10 +1,10 @@
-const { sql } = require("../config/db");
-
-async function createNotification(executor, userId, title, message, type = "info", linkUrl = null) {
+async function createNotification(pool, userId, title, message, type = "info", linkUrl = null) {
   if (userId === null || userId === undefined) return;
-  await executor.request().input("UserId",sql.Int,userId)
-    .input("Title",sql.NVarChar(200),title).input("Message",sql.NVarChar(1000),message)
-    .input("Type",sql.NVarChar(50),type).input("LinkUrl",sql.NVarChar(500),linkUrl)
-    .query("INSERT INTO Notifications(UserId,Title,Message,Type,LinkUrl) VALUES(@UserId,@Title,@Message,@Type,@LinkUrl)");
+  await pool.query(
+    `INSERT INTO notifications(userid,title,message,type,linkurl)
+     VALUES($1,$2,$3,$4,$5)`,
+    [userId, title, message, type, linkUrl]
+  );
 }
-module.exports={createNotification};
+
+module.exports = { createNotification };

@@ -1,5 +1,5 @@
 const express = require("express");
-const { getPool, sql } = require("../config/db");
+const { getPool } = require("../config/db");
 const auth = require("../middleware/authMiddleware");
 const asyncHandler = require("../utils/asyncHandler");
 const { updateMission, checkBadges } = require("../services/learningPlatform.service");
@@ -28,35 +28,24 @@ router.post("/analyze", asyncHandler(async (req, res) => {
   const sentences = extractSentences(sourceText);
   const pool = await getPool();
   if (setId) {
-    const owns = await pool.request().input("SetId", sql.Int, setId).input("UserId", sql.Int, req.user.id)
-      .query("SELECT SetId FROM FlashcardSets WHERE SetId=@SetId AND UserId=@UserId");
-    if (!owns.recordset[0]) return res.status(403).json({ message: "Bạn không có quyền thêm từ vào list này." });
+    const owns = await pool.query("SELECT setid FROM flashcardsets WHERE setid=$1 AND userid=$2", [setId, req.user.id]);
+    if (!owns.rows[0]) return res.status(403).json({ message: "Bạn không có quyền thêm từ vào list này." });
   }
-  const session = await pool.request().input("UserId", sql.Int, req.user.id)
-    .input("SourceText", sql.NVarChar(sql.MAX), sourceText).input("TargetSetId", sql.Int, setId)
-    .input("TotalWords", sql.Int, words.length)
-    .query("INSERT GeneratedFlashcardSessions(UserId,SourceText,TargetSetId,TotalWords,SelectedWords) OUTPUT INSERTED.* VALUES(@UserId,@SourceText,@TargetSetId,@TotalWords,@TotalWords)");
-  const sessionId = session.recordset[0].SessionId;
+  const session = await pool.query(`
+    INSERT INTO generatedflashcardsessions(userid,sourcetext,targetsetid,totalwords,selectedwords)
+    VALUES($1,$2,$3,$4,$4) RETURNING sessionid`, [req.user.id, sourceText, setId, words.length]);
+  const sessionId = session.rows[0].sessionid;
   const candidates = [];
   for (const word of words) {
-    const existing = await pool.request().input("Word", sql.NVarChar(200), word)
-      .query("SELECT TOP 1 Definition,PartOfSpeech FROM Flashcards WHERE LOWER(Term)=@Word ORDER BY CardId DESC");
+    const existing = await pool.query("SELECT definition,partofspeech FROM flashcards WHERE lower(term)=$1 ORDER BY cardid DESC LIMIT 1", [word]);
     const sentence = sentences.find((item) => new RegExp(`\\b${word}\\b`, "i").test(item)) || "";
-    const inserted = await pool.request().input("SessionId", sql.Int, sessionId)
-      .input("Word", sql.NVarChar(200), word)
-      .input("Definition", sql.NVarChar(500), existing.recordset[0]?.Definition || "")
-      .input("Example", sql.NVarChar(1000), sentence)
-      .input("PartOfSpeech", sql.NVarChar(50), existing.recordset[0]?.PartOfSpeech || "")
-      .query(`INSERT GeneratedFlashcardCandidates(SessionId,Word,SuggestedDefinition,ExampleSentence,ExampleMeaning,PartOfSpeech)
-        OUTPUT INSERTED.* VALUES(@SessionId,@Word,@Definition,@Example,N'',@PartOfSpeech)`);
-    candidates.push({
-      candidateId: inserted.recordset[0].CandidateId,
-      word,
-      suggestedDefinition: inserted.recordset[0].SuggestedDefinition || "",
-      exampleSentence: inserted.recordset[0].ExampleSentence || "",
-      exampleMeaning: "",
-      partOfSpeech: inserted.recordset[0].PartOfSpeech || ""
-    });
+    const inserted = await pool.query(`
+      INSERT INTO generatedflashcardcandidates(sessionid,word,suggesteddefinition,examplesentence,examplemeaning,partofspeech)
+      VALUES($1,$2,$3,$4,'',$5)
+      RETURNING candidateid AS "candidateId",word,suggesteddefinition AS "suggestedDefinition",
+        examplesentence AS "exampleSentence",examplemeaning AS "exampleMeaning",partofspeech AS "partOfSpeech"`,
+      [sessionId, word, existing.rows[0]?.definition || "", sentence, existing.rows[0]?.partofspeech || ""]);
+    candidates.push(inserted.rows[0]);
   }
   res.status(201).json({ sessionId, totalWords: words.length, candidates });
 }));
@@ -67,31 +56,23 @@ router.post("/create-cards", asyncHandler(async (req, res) => {
   const cards = Array.isArray(req.body.cards) ? req.body.cards : [];
   if (!setId || !sessionId || !cards.length) return res.status(400).json({ message: "Thiếu session, list hoặc danh sách từ cần tạo." });
   const pool = await getPool();
-  const owns = await pool.request().input("SetId", sql.Int, setId).input("UserId", sql.Int, req.user.id)
-    .query("SELECT SetId FROM FlashcardSets WHERE SetId=@SetId AND UserId=@UserId");
-  if (!owns.recordset[0]) return res.status(403).json({ message: "Bạn không có quyền thêm từ vào list này." });
+  const owns = await pool.query("SELECT setid FROM flashcardsets WHERE setid=$1 AND userid=$2", [setId, req.user.id]);
+  if (!owns.rows[0]) return res.status(403).json({ message: "Bạn không có quyền thêm từ vào list này." });
   let created = 0;
   for (const card of cards) {
     const term = String(card.term || "").trim();
     const definition = String(card.definition || "").trim();
     if (!term || !definition) continue;
-    await pool.request().input("SetId", sql.Int, setId).input("Term", sql.NVarChar(200), term)
-      .input("Definition", sql.NVarChar(500), definition).input("Example", sql.NVarChar(1000), card.example?.trim() || "")
-      .input("ExampleMeaning", sql.NVarChar(1000), card.exampleMeaning?.trim() || "")
-      .input("Pronunciation", sql.NVarChar(100), card.pronunciation?.trim() || "")
-      .input("PartOfSpeech", sql.NVarChar(50), card.partOfSpeech?.trim() || "")
-      .input("ImageUrl", sql.NVarChar(500), card.imageUrl?.trim() || "")
-      .query(`INSERT Flashcards(SetId,Term,Definition,Example,ExampleMeaning,Pronunciation,PartOfSpeech,ImageUrl)
-        VALUES(@SetId,@Term,@Definition,@Example,@ExampleMeaning,@Pronunciation,@PartOfSpeech,@ImageUrl)`);
-    if (card.candidateId) await pool.request().input("CandidateId", sql.Int, card.candidateId)
-      .query("UPDATE GeneratedFlashcardCandidates SET IsSelected=1 WHERE CandidateId=@CandidateId");
+    await pool.query(`
+      INSERT INTO flashcards(setid,term,definition,example,examplemeaning,pronunciation,partofspeech,imageurl)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,
+      [setId, term, definition, card.example?.trim() || "", card.exampleMeaning?.trim() || "", card.pronunciation?.trim() || "", card.partOfSpeech?.trim() || "", card.imageUrl?.trim() || ""]);
+    if (card.candidateId) await pool.query("UPDATE generatedflashcardcandidates SET isselected=true WHERE candidateid=$1", [card.candidateId]);
     created += 1;
   }
-  await pool.request().input("SessionId", sql.Int, sessionId).input("Created", sql.Int, created)
-    .query("UPDATE GeneratedFlashcardSessions SET CreatedCards=@Created WHERE SessionId=@SessionId");
+  await pool.query("UPDATE generatedflashcardsessions SET createdcards=$1 WHERE sessionid=$2", [created, sessionId]);
   await updateMission(pool, req.user.id, "create_cards", created);
-  const earnedBadges = await checkBadges(pool, req.user.id);
-  res.status(201).json({ createdCards: created, earnedBadges });
+  res.status(201).json({ createdCards: created, earnedBadges: await checkBadges(pool, req.user.id) });
 }));
 
 module.exports = router;

@@ -1,5 +1,5 @@
 const express = require("express");
-const { getPool, sql } = require("../config/db");
+const { getPool } = require("../config/db");
 const auth = require("../middleware/authMiddleware");
 const asyncHandler = require("../utils/asyncHandler");
 const { incrementDailyStats, updateStreak } = require("../services/smartLearning.service");
@@ -9,9 +9,9 @@ const router = express.Router();
 
 router.get("/:setId", asyncHandler(async (req, res) => {
   const pool = await getPool();
-  const result = await pool.request().input("SetId", sql.Int, req.params.setId)
-    .query("SELECT CardId,Term,Definition FROM Flashcards WHERE SetId=@SetId ORDER BY NEWID()");
-  const cards = result.recordset;
+  const result = await pool.query(`SELECT cardid AS "CardId",term AS "Term",definition AS "Definition"
+    FROM flashcards WHERE setid=$1 ORDER BY RANDOM()`, [req.params.setId]);
+  const cards = result.rows;
   const quiz = cards.slice(0, 10).map((card) => {
     const distractors = cards.filter((item) => item.CardId !== card.CardId)
       .sort(() => Math.random() - 0.5).slice(0, 3).map((item) => item.Definition);
@@ -26,39 +26,33 @@ router.get("/:setId", asyncHandler(async (req, res) => {
 }));
 
 router.post("/result", auth, asyncHandler(async (req, res) => {
-  const { setId, score, totalQuestions, correctAnswers, wrongAnswers } = req.body;
+  const { setId, score = 0, totalQuestions = 0, correctAnswers = 0, wrongAnswers = 0 } = req.body;
   const pool = await getPool();
-  const result = await pool.request()
-    .input("UserId", sql.Int, req.user.id).input("SetId", sql.Int, setId)
-    .input("Score", sql.Int, score || 0).input("TotalQuestions", sql.Int, totalQuestions || 0)
-    .input("CorrectAnswers", sql.Int, correctAnswers || 0).input("WrongAnswers", sql.Int, wrongAnswers || 0)
-    .query(`
-      INSERT INTO QuizResults(UserId,SetId,Score,TotalQuestions,CorrectAnswers,WrongAnswers)
-      OUTPUT INSERTED.* VALUES(@UserId,@SetId,@Score,@TotalQuestions,@CorrectAnswers,@WrongAnswers);
-      IF OBJECT_ID(N'UserPoints',N'U') IS NOT NULL
-      BEGIN
-        MERGE UserPoints AS target
-        USING (SELECT @UserId UserId) AS source ON target.UserId=source.UserId
-        WHEN MATCHED THEN UPDATE SET
-          QuizPoints=target.QuizPoints+@Score,
-          TotalPoints=target.TotalPoints+@Score,
-          UpdatedAt=GETDATE()
-        WHEN NOT MATCHED THEN INSERT(UserId,TotalPoints,QuizPoints)
-          VALUES(@UserId,@Score,@Score);
-      END
-    `);
+  const result = await pool.query(`
+    INSERT INTO quizresults(userid,setid,score,totalquestions,correctanswers,wronganswers)
+    VALUES($1,$2,$3,$4,$5,$6)
+    RETURNING resultid AS "ResultId",userid AS "UserId",setid AS "SetId",score AS "Score",
+      totalquestions AS "TotalQuestions",correctanswers AS "CorrectAnswers",wronganswers AS "WrongAnswers",takenat AS "TakenAt"`,
+    [req.user.id, setId, score, totalQuestions, correctAnswers, wrongAnswers]);
+  await pool.query(`
+    INSERT INTO userpoints(userid,totalpoints,quizpoints)
+    VALUES($1,$2,$2)
+    ON CONFLICT(userid) DO UPDATE SET totalpoints=userpoints.totalpoints+$2,quizpoints=userpoints.quizpoints+$2,updatedat=NOW()`,
+    [req.user.id, score]);
   await incrementDailyStats(pool, req.user.id, { quizCompleted: 1 });
   await updateStreak(pool, req.user.id);
   await updateMission(pool, req.user.id, "complete_quiz", 1);
-  await pool.request().input("UserId", sql.Int, req.user.id).input("SetId", sql.Int, setId).input("Score", sql.Int, score || 0)
-    .query(`UPDATE p SET Status=CASE WHEN @Score>=a.RequiredQuizScore THEN N'Completed' ELSE N'InProgress' END,
-      BestQuizScore=CASE WHEN @Score>p.BestQuizScore THEN @Score ELSE p.BestQuizScore END,
-      CompletedAt=CASE WHEN @Score>=a.RequiredQuizScore AND p.CompletedAt IS NULL THEN GETDATE() ELSE p.CompletedAt END,
-      UpdatedAt=GETDATE()
-      FROM GroupAssignmentProgress p JOIN GroupAssignments a ON a.AssignmentId=p.AssignmentId
-      WHERE p.UserId=@UserId AND a.SetId=@SetId`);
+  await pool.query(`
+    UPDATE groupassignmentprogress p SET
+      status=CASE WHEN $3>=a.requiredquizscore THEN 'Completed' ELSE 'InProgress' END,
+      bestquizscore=GREATEST(p.bestquizscore,$3),
+      completedat=CASE WHEN $3>=a.requiredquizscore AND p.completedat IS NULL THEN NOW() ELSE p.completedat END,
+      updatedat=NOW()
+    FROM groupassignments a
+    WHERE a.assignmentid=p.assignmentid AND p.userid=$1 AND a.setid=$2`,
+    [req.user.id, setId, score]);
   await checkBadges(pool, req.user.id);
-  res.status(201).json(result.recordset[0]);
+  res.status(201).json(result.rows[0]);
 }));
 
 module.exports = router;
