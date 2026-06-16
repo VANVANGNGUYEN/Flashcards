@@ -1,4 +1,6 @@
-const API_BASE_URL = "http://localhost:5000/api";
+const API_BASE_URL = ["localhost", "127.0.0.1"].includes(location.hostname)
+  ? "http://localhost:5000/api"
+  : "https://flashcards-backend-jbab.onrender.com/api";
 
 async function apiRequest(url, options = {}) {
   const token = localStorage.getItem("flashcards_token");
@@ -12,7 +14,7 @@ async function apiRequest(url, options = {}) {
   try {
     response = await fetch(`${API_BASE_URL}${url}`, { ...options, headers });
   } catch {
-    throw new Error("Không thể kết nối backend. Hãy kiểm tra server tại localhost:5000.");
+    throw new Error(`Không thể kết nối backend. Hãy kiểm tra server tại ${API_BASE_URL}.`);
   }
 
   const contentType = response.headers.get("content-type") || "";
