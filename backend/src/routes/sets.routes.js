@@ -34,7 +34,7 @@ router.get("/search", asyncHandler(async (req, res) => {
   const viewer = optionalViewer(req);
   const pool = await getPool();
   const result = await pool.query(`${setSelect}
-    WHERE s.ispublic=true AND s.ishidden=false AND s.approvalstatus='Approved' AND s.title ILIKE $2
+    WHERE s.ispublic=true AND s.ishidden=false AND s.title ILIKE $2
     ORDER BY s.createdat DESC`, [viewer.id, `%${req.query.q || ""}%`]);
   res.json(result.rows);
 }));
@@ -43,8 +43,8 @@ router.get("/public", asyncHandler(async (req, res) => {
   const viewer = optionalViewer(req);
   const pool = await getPool();
   const result = await pool.query(`${setSelect}
-    WHERE s.ispublic=true AND s.ishidden=false AND s.approvalstatus='Approved'
-    ORDER BY s.studycount DESC,s.createdat DESC`, [viewer.id]);
+    WHERE s.ispublic=true AND s.ishidden=false
+    ORDER BY s.createdat DESC,s.setid DESC`, [viewer.id]);
   res.json(result.rows);
 }));
 
@@ -64,7 +64,7 @@ router.get("/:id", asyncHandler(async (req, res) => {
   const viewer = optionalViewer(req);
   const pool = await getPool();
   const result = await pool.query(`${setSelect}
-    WHERE s.setid=$2 AND (s.userid=$1 OR $3=true OR (s.ispublic=true AND s.ishidden=false AND s.approvalstatus='Approved'))`,
+    WHERE s.setid=$2 AND (s.userid=$1 OR $3=true OR (s.ispublic=true AND s.ishidden=false))`,
     [viewer.id, req.params.id, viewer.isAdmin]);
   const set = result.rows[0];
   if (!set) return res.status(404).json({ message: "Không tìm thấy bộ từ vựng." });
@@ -79,7 +79,7 @@ router.get("/:id", asyncHandler(async (req, res) => {
 router.post("/", auth, asyncHandler(async (req, res) => {
   const { title, description, categoryId, isPublic = true } = req.body;
   if (!title?.trim()) return res.status(400).json({ message: "Tên bộ từ vựng là bắt buộc." });
-  const approval = Boolean(isPublic) && req.user.role !== "Admin" ? "Pending" : "Approved";
+  const approval = "Approved";
   const pool = await getPool();
   const result = await pool.query(`
     INSERT INTO flashcardsets(userid,categoryid,title,description,ispublic,approvalstatus)
@@ -92,7 +92,7 @@ router.post("/", auth, asyncHandler(async (req, res) => {
 
 router.post("/:id/clone", auth, asyncHandler(async (req, res) => {
   const pool = await getPool();
-  const source = await pool.query("SELECT * FROM flashcardsets WHERE setid=$1 AND ispublic=true AND ishidden=false AND approvalstatus='Approved' AND userid<>$2", [req.params.id, req.user.id]);
+  const source = await pool.query("SELECT * FROM flashcardsets WHERE setid=$1 AND ispublic=true AND ishidden=false AND userid<>$2", [req.params.id, req.user.id]);
   if (!source.rows[0]) return res.status(400).json({ message: "Chỉ có thể sao chép list công khai của người dùng khác." });
   const client = await pool.connect();
   try {
@@ -119,7 +119,7 @@ router.put("/:id", auth, asyncHandler(async (req, res) => {
   const pool = await getPool();
   const result = await pool.query(`
     UPDATE flashcardsets SET title=$1,description=$2,categoryid=$3,ispublic=$4,
-      approvalstatus=CASE WHEN $4=true THEN 'Pending' ELSE 'Approved' END,
+      approvalstatus='Approved',
       rejectionreason=NULL
     WHERE setid=$5 AND userid=$6
     RETURNING setid AS "SetId",userid AS "UserId",categoryid AS "CategoryId",title AS "Title",

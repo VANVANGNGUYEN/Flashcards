@@ -26,8 +26,59 @@ router.get("/users", asyncHandler(async (_req, res) => {
   res.json(result.rows);
 }));
 
+router.get("/categories", asyncHandler(async (_req, res) => {
+  const pool = await getPool();
+  const result = await pool.query(`
+    SELECT c.categoryid AS "CategoryId",c.categoryname AS "CategoryName",c.description AS "Description",
+      COUNT(s.setid)::int AS "SetCount"
+    FROM categories c
+    LEFT JOIN flashcardsets s ON s.categoryid=c.categoryid
+    GROUP BY c.categoryid,c.categoryname,c.description
+    ORDER BY c.categoryname`);
+  res.json(result.rows);
+}));
+
+router.post("/categories", asyncHandler(async (req, res) => {
+  const name = req.body.categoryName?.trim() || req.body.name?.trim();
+  if (!name) return res.status(400).json({ message: "Tên danh mục là bắt buộc." });
+  const pool = await getPool();
+  const result = await pool.query(`
+    INSERT INTO categories(categoryname,description)
+    VALUES($1,$2)
+    RETURNING categoryid AS "CategoryId",categoryname AS "CategoryName",description AS "Description"`,
+    [name, req.body.description?.trim() || ""]);
+  res.status(201).json(result.rows[0]);
+}));
+
+router.put("/categories/:id", asyncHandler(async (req, res) => {
+  const name = req.body.categoryName?.trim() || req.body.name?.trim();
+  if (!name) return res.status(400).json({ message: "Tên danh mục là bắt buộc." });
+  const pool = await getPool();
+  const result = await pool.query(`
+    UPDATE categories SET categoryname=$1,description=$2
+    WHERE categoryid=$3
+    RETURNING categoryid AS "CategoryId",categoryname AS "CategoryName",description AS "Description"`,
+    [name, req.body.description?.trim() || "", req.params.id]);
+  if (!result.rows[0]) return res.status(404).json({ message: "Không tìm thấy danh mục." });
+  res.json(result.rows[0]);
+}));
+
+router.delete("/categories/:id", asyncHandler(async (req, res) => {
+  const pool = await getPool();
+  const used = await pool.query("SELECT COUNT(*)::int AS count FROM flashcardsets WHERE categoryid=$1", [req.params.id]);
+  if (used.rows[0].count > 0) {
+    return res.status(400).json({ message: "Danh mục đang được sử dụng, không thể xóa." });
+  }
+  const result = await pool.query("DELETE FROM categories WHERE categoryid=$1", [req.params.id]);
+  if (!result.rowCount) return res.status(404).json({ message: "Không tìm thấy danh mục." });
+  res.json({ message: "Đã xóa danh mục." });
+}));
+
 router.put("/users/:id/status", asyncHandler(async (req, res) => {
   const status = req.body.status === "Locked" ? "Locked" : "Active";
+  if (Number(req.params.id) === Number(req.user.id) && status === "Locked") {
+    return res.status(400).json({ message: "Admin không thể tự khóa chính mình." });
+  }
   const pool = await getPool();
   const result = await pool.query("UPDATE users SET status=$1 WHERE userid=$2 RETURNING userid AS \"UserId\",status AS \"Status\"", [status, req.params.id]);
   res.json(result.rows[0]);
@@ -35,6 +86,9 @@ router.put("/users/:id/status", asyncHandler(async (req, res) => {
 
 router.put("/users/:id/role", asyncHandler(async (req, res) => {
   const role = req.body.role === "Admin" ? "Admin" : "User";
+  if (Number(req.params.id) === Number(req.user.id) && role !== "Admin") {
+    return res.status(400).json({ message: "Admin không thể tự hạ quyền chính mình." });
+  }
   const pool = await getPool();
   const result = await pool.query("UPDATE users SET role=$1 WHERE userid=$2 RETURNING userid AS \"UserId\",role AS \"Role\"", [role, req.params.id]);
   res.json(result.rows[0]);
