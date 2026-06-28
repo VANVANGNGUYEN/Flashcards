@@ -5,8 +5,13 @@ async function loadSetForm() {
   try {
     const categories = await apiGet("/sets/meta/categories");
     document.getElementById("category-select").insertAdjacentHTML("beforeend", categories.map((item) => `<option value="${item.CategoryId}">${escapeHtml(item.CategoryName)}</option>`).join(""));
+  } catch (error) {
+    console.warn("Khong tai duoc danh muc:", error.message);
+  }
+
+  try {
     if (editingId) {
-      const set = await apiGet(`/sets/${editingId}`);
+      const set = await apiGet(`/sets/detail/${editingId}`);
       const form = document.getElementById("set-form");
       form.title.value = set.Title;
       form.description.value = set.Description || "";

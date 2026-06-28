@@ -12,8 +12,8 @@ async function loadStudy() {
     return;
   }
   try {
-    studySet = await apiGet(`/sets/${id}`);
-    studyCards = await apiGet(`/sets/${id}/cards`);
+    studySet = await apiGet(`/sets/detail/${id}`);
+    studyCards = await apiGet(`/sets/detail/${id}/cards`);
     if (!studyCards.length) return document.getElementById("study-content").innerHTML = '<div class="empty" style="max-width:820px;margin:auto">Bộ từ chưa có flashcard.</div>';
     renderStudy();
   } catch (error) { showMessage("study-message", error.message, "error"); }

@@ -12,8 +12,8 @@ async function loadSetDetail() {
   const id = getQueryId();
   if (!id) return showMessage("detail-message", "Thiếu id bộ từ trên URL.", "error");
   try {
-    currentSet = await apiGet(`/sets/${id}`);
-    const cards = await apiGet(`/sets/${id}/cards`);
+    currentSet = await apiGet(`/sets/detail/${id}`);
+    const cards = await apiGet(`/sets/detail/${id}/cards`);
     currentSet.cards = cards;
     const user = getCurrentUser();
     isOwner = user && Number(user.UserId) === Number(currentSet.UserId);
@@ -66,7 +66,7 @@ async function saveCard(event, cardId) {
       return;
     }
   }
-  try { if (cardId) await apiPut(`/cards/${cardId}`, data); else await apiPost(`/sets/${currentSet.SetId}/cards`, data); closeModal(); window.showToast?.(cardId ? "Đã cập nhật flashcard." : "Đã thêm flashcard.", "success"); loadSetDetail(); }
+  try { if (cardId) await apiPut(`/cards/${cardId}`, data); else await apiPost("/cards", { ...data, setId: currentSet.SetId }); closeModal(); window.showToast?.(cardId ? "Đã cập nhật flashcard." : "Đã thêm flashcard.", "success"); loadSetDetail(); }
   catch (error) { showMessage("card-message", error.message, "error"); }
 }
 async function deleteCard(id) { if (confirm("Xóa từ này?")) try { await apiDelete(`/cards/${id}`); window.showToast?.("Đã xóa flashcard.", "success"); loadSetDetail(); } catch (error) { showMessage("detail-message", error.message, "error"); } }

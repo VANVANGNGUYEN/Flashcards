@@ -1,6 +1,31 @@
-const API_BASE_URL = ["localhost", "127.0.0.1"].includes(location.hostname)
-  ? "http://localhost:5000/api"
-  : "https://flashcards-backend-jbab.onrender.com/api";
+const API_BASE_URL = "https://flashcards-kotlin-backend.onrender.com/api";
+
+function toPascalCase(key) {
+  return key ? key.charAt(0).toUpperCase() + key.slice(1) : key;
+}
+
+function normalizeApiValue(value) {
+  if (Array.isArray(value)) return value.map(normalizeApiValue);
+  if (!value || typeof value !== "object" || value instanceof Blob || value instanceof FormData) return value;
+
+  const normalized = {};
+  for (const [key, rawValue] of Object.entries(value)) {
+    const mappedValue = normalizeApiValue(rawValue);
+    normalized[key] = mappedValue;
+    normalized[toPascalCase(key)] = mappedValue;
+  }
+  return normalized;
+}
+
+function apiErrorMessage(value, fallback = "Yêu cầu thất bại.") {
+  if (!value) return fallback;
+  if (typeof value === "string") return value;
+  if (value instanceof Error) return value.message || fallback;
+  if (typeof value === "object") {
+    return value.message || value.Message || value.error || value.status || JSON.stringify(value, null, 2);
+  }
+  return String(value);
+}
 
 async function apiRequest(url, options = {}) {
   const token = localStorage.getItem("flashcards_token");
@@ -21,9 +46,15 @@ async function apiRequest(url, options = {}) {
   const data = contentType.includes("application/json") ? await response.json() : await response.text();
   if (!response.ok) {
     if (response.status === 401) clearSession();
-    throw new Error(data?.message || data || `Yêu cầu thất bại (${response.status}).`);
+    throw new Error(apiErrorMessage(data, `Yêu cầu thất bại (${response.status}).`));
   }
-  return data;
+  if (data?.status === "ERROR") {
+    throw new Error(apiErrorMessage(data, "Yêu cầu thất bại."));
+  }
+  if (data?.status === "OK" && Object.prototype.hasOwnProperty.call(data, "data")) {
+    return normalizeApiValue(data.data);
+  }
+  return normalizeApiValue(data);
 }
 
 function apiGet(url) {

@@ -1,11 +1,18 @@
 let exploreSets = [];
+let exploreQuery = "";
 
 function renderExploreSets() {
   const grid = document.getElementById("sets-grid");
   const categoryId = Number(document.getElementById("category-filter").value || 0);
-  const visible = categoryId
+  const byCategory = categoryId
     ? exploreSets.filter((set) => Number(set.CategoryId) === categoryId)
     : exploreSets;
+  const query = exploreQuery.trim().toLowerCase();
+  const visible = query
+    ? byCategory.filter((set) =>
+        [set.Title, set.Description, set.CategoryName, set.AuthorName].some((value) =>
+          String(value || "").toLowerCase().includes(query)))
+    : byCategory;
   document.getElementById("set-count").textContent = `${visible.length} list`;
   if (!visible.length) {
     showEmpty(grid, "Không tìm thấy list phù hợp.", "Xem tất cả", "explore.html");
@@ -19,9 +26,8 @@ async function loadExplore(query = "") {
   setLoading(grid, "Đang tìm các list phù hợp...");
   showMessage("explore-message", "", "");
   try {
-    exploreSets = await apiGet(query
-      ? `/sets/search?q=${encodeURIComponent(query)}`
-      : "/sets/public");
+    exploreQuery = query;
+    exploreSets = await apiGet("/sets/public");
     renderExploreSets();
   } catch (error) {
     showError(grid, error.message);
